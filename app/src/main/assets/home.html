@@ -21,6 +21,12 @@
   li { margin: 4px 0 }
   .small { font-size: 13px; color: #989fad }
   [hidden] { display: none !important }
+  .book { display: flex; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid #262b35 }
+  .book:last-child { border-bottom: 0 }
+  .book div { flex: 1; min-width: 0 }
+  .book b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 650 }
+  .book small { color: #989fad }
+  .book .x { width: auto; margin: 0; padding: 6px 10px; background: none; color: #989fad; font-size: 20px }
 </style>
 <main>
   <div class="brand">
@@ -41,19 +47,27 @@
   </div>
 
   <div class="card">
-    <h2>打开小说</h2>
-    <p>粘贴小说某一章的网址，或者先去网站里找书。</p>
+    <h2>本机书籍 / 论文</h2>
+    <p>打开手机里的 TXT、EPUB、DOCX 或 PDF 文件，自动分章朗读。网页里点到的 PDF 论文也会自动整理。</p>
+    <div id="books"></div>
+    <button id="pick">打开手机里的文件</button>
+  </div>
+
+  <div class="card">
+    <h2>打开网页</h2>
+    <p>小说章节、论文网页（如 arXiv）、百科、博客、新闻都可以，粘贴网址或者先去网站里找。</p>
     <input id="url" type="url" inputmode="url" placeholder="https://www.novel543.com/…" autocomplete="off">
     <button id="open">打开</button>
     <button class="ghost" data-site="https://www.novel543.com/">稷下书院</button>
     <button class="ghost" data-site="https://zh.wikisource.org/">维基文库</button>
+    <button class="ghost" data-site="https://arxiv.org/">arXiv 论文</button>
   </div>
 
   <div class="card">
     <h2>怎么用</h2>
     <ol>
       <li>第一次先点「设置云端男声」，粘贴 Fish Audio 的 Key（在 fish.audio 的 API Keys 页面创建）。</li>
-      <li>在网站里打开任意一章，底部会出现播放条，点 ▶。</li>
+      <li>在网站里打开任意一章或一篇文章，底部会出现播放条，点 ▶。论文会跳过公式、图表和参考文献。</li>
       <li>正在读的段落会高亮，读完自动接下一章。可以锁屏或切到别的应用，通知栏里能暂停、切段。</li>
     </ol>
     <p class="small">在别的浏览器里看到小说，也可以点「分享」→「听页」直接打开。朗读的文字会发送到 Fish Audio 合成。</p>
@@ -76,6 +90,29 @@
   }
   window.__tyEvt = e => { if (e && (e.t === 'setup' || e.t === 'state' || e.t === 'item')) refresh(); };
   window.__tySync = refresh;
+  function books() {
+    let list = [];
+    try { list = JSON.parse(N.books()); } catch (e) {}
+    const box = $('books');
+    box.replaceChildren(...list.map(b => {
+      const row = document.createElement('div');
+      row.className = 'book';
+      const info = document.createElement('div');
+      const t = document.createElement('b');
+      t.textContent = b.title;
+      const sub = document.createElement('small');
+      sub.textContent = '共 ' + b.count + ' 部分 · 听到第 ' + ((b.last || 0) + 1) + ' 部分';
+      info.append(t, sub);
+      info.onclick = () => N.openBook(b.id);
+      const del = document.createElement('button');
+      del.className = 'x';
+      del.textContent = '×';
+      del.onclick = () => { if (confirm('从书架移除《' + b.title + '》？')) { N.removeBook(b.id); books(); } };
+      row.append(info, del);
+      return row;
+    }));
+  }
+  $('pick').onclick = () => N.pickBook();
   $('setup').onclick = () => N.setup();
   $('open').onclick = () => {
     let u = $('url').value.trim();
@@ -86,5 +123,7 @@
   $('url').addEventListener('keydown', e => { if (e.key === 'Enter') $('open').click(); });
   document.querySelectorAll('[data-site]').forEach(b => b.onclick = () => N.open(b.dataset.site));
   refresh();
+  books();
+  window.addEventListener('pageshow', books);
 </script>
 </html>

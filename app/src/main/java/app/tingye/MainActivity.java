@@ -16,6 +16,7 @@ import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -29,6 +30,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +43,9 @@ import java.util.regex.Pattern;
 /** 内置浏览器：打开小说网页后自动注入播放条，朗读交给前台服务。 */
 public class MainActivity extends Activity implements PlayerService.Listener {
     static final String HOME = "file:///android_asset/home.html";
+    static final String READER = "file:///android_asset/reader.html";
+    static final String LOCAL = "https://tingye.local/";
+    private static final int PICK_BOOK = 7;
     private static final Pattern URL = Pattern.compile("https?://[^\\s\"'<>，。]+");
 
     private WebView web;
@@ -86,6 +93,11 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             }
 
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                return serveLocal(req.getUrl());
+            }
+
+            @Override
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 pageUrl = url == null ? "" : url;
             }
@@ -93,10 +105,17 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             @Override
             public void onPageFinished(WebView v, String url) {
                 pageUrl = url == null ? "" : url;
-                if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) {
+                if (url != null && !url.startsWith(LOCAL) && (url.startsWith("https://") || url.startsWith("http://") || url.startsWith(READER))) {
                     v.evaluateJavascript(playerJs, null);
                 }
             }
+        });
+        // 网页里点到 PDF（论文常见）：下载下来提取文字再朗读
+        web.setDownloadListener((url, ua, disposition, mime, length) -> {
+            String lower = url.toLowerCase();
+            if ((mime != null && mime.contains("pdf")) || lower.matches(".*\\.pdf([?#].*)?$") || (disposition != null && disposition.toLowerCase().contains(".pdf"))) {
+                downloadPdf(url, ua, disposition);
+            } else toast("听页只能朗读网页和 PDF，这个文件不支持");
         });
         PlayerService.listener = this;
         if (Build.VERSION.SDK_INT >= 33
@@ -157,6 +176,171 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     @Override
     public void onPlayerEvent(String json) {
         runOnUiThread(() -> web.evaluateJavascript("window.__tyEvt&&window.__tyEvt(" + json + ")", null));
+    }
+
+    // ---------- PDF ----------
+
+    /** 把 App 自带的页面和 pdf.js 以 https://tingye.local/ 提供给 WebView（模块脚本不能从 file:// 加载）。 */
+    private WebResourceResponse serveLocal(Uri u) {
+        if (u == null || !"tingye.local".equals(u.getHost())) return null;
+        String path = u.getPath() == null ? "" : u.getPath().replaceFirst("^/", "");
+        try {
+            if (path.startsWith("pdffile/")) {
+                File f = new File(new File(getFilesDir(), "pdf"), path.substring(8).replaceAll("[^0-9a-f]", "") + ".pdf");
+                return new WebResourceResponse("application/pdf", null, new FileInputStream(f));
+            }
+            if (!path.matches("(pdf\\.html|pdftext\\.mjs|pdfjs/[A-Za-z0-9._/-]+)") || path.contains("..")) return notFound();
+            String mime = path.endsWith(".html") ? "text/html" : path.endsWith(".mjs") ? "text/javascript" : "application/octet-stream";
+            return new WebResourceResponse(mime, path.endsWith(".bcmap") ? null : "utf-8", getAssets().open(path));
+        } catch (IOException e) {
+            return notFound();
+        }
+    }
+
+    private WebResourceResponse notFound() {
+        WebResourceResponse r = new WebResourceResponse("text/plain", "utf-8", new java.io.ByteArrayInputStream(new byte[0]));
+        r.setStatusCodeAndReasonPhrase(404, "Not Found");
+        return r;
+    }
+
+    private void downloadPdf(String url, String ua, String disposition) {
+        AlertDialog wait = new AlertDialog.Builder(this).setMessage("正在下载 PDF…").setCancelable(false).show();
+        String cookie = CookieManager.getInstance().getCookie(url);
+        new Thread(() -> {
+            String error = null, hash = null;
+            String name = pdfName(url, disposition);
+            try {
+                java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                h.setConnectTimeout(20000);
+                h.setReadTimeout(60000);
+                h.setInstanceFollowRedirects(true);
+                if (ua != null) h.setRequestProperty("User-Agent", ua);
+                if (cookie != null) h.setRequestProperty("Cookie", cookie);
+                if (h.getResponseCode() >= 400) throw new IOException("下载失败（HTTP " + h.getResponseCode() + "）");
+                try (InputStream in = h.getInputStream()) {
+                    hash = savePdf(Books.readAll(in, 60 * 1024 * 1024));
+                }
+            } catch (IOException | RuntimeException e) {
+                error = e.getMessage() == null ? "PDF 下载失败" : e.getMessage();
+            }
+            final String h2 = hash, err = error;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (h2 != null) openPdf(h2, name);
+                else toast(err);
+            });
+        }).start();
+    }
+
+    private static String pdfName(String url, String disposition) {
+        if (disposition != null) {
+            Matcher m = Pattern.compile("filename\\*?=(?:UTF-8'')?\"?([^\";]+)").matcher(disposition);
+            if (m.find()) return Uri.decode(m.group(1));
+        }
+        String last = Uri.parse(url).getLastPathSegment();
+        return last == null || last.isEmpty() ? "PDF 文档" : last;
+    }
+
+    /** 保存 PDF 并返回文件编号；不是 PDF 就报错。 */
+    private String savePdf(byte[] data) throws IOException {
+        if (data.length < 5 || data[0] != '%' || data[1] != 'P' || data[2] != 'D' || data[3] != 'F')
+            throw new IOException("下载到的不是 PDF（可能需要先登录网站）");
+        File dir = new File(getFilesDir(), "pdf");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("手机空间不足");
+        String hash = Tts.hash(data.length + ":" + new String(data, 0, Math.min(4096, data.length), StandardCharsets.ISO_8859_1)).substring(0, 16);
+        try (FileOutputStream out = new FileOutputStream(new File(dir, hash + ".pdf"))) {
+            out.write(data);
+        }
+        return hash;
+    }
+
+    private void openPdf(String hash, String name) {
+        web.loadUrl(LOCAL + "pdf.html#" + hash + "|" + Uri.encode(name));
+    }
+
+    // ---------- 本机书籍 ----------
+
+    private void pickBook() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/plain", "application/epub+zip", "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"});
+        try {
+            startActivityForResult(i, PICK_BOOK);
+        } catch (RuntimeException e) {
+            toast("这台手机没有可用的文件选择器");
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_BOOK || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        String name = displayName(uri);
+        if (!name.toLowerCase().matches(".*\\.(txt|text|md|epub|docx|pdf)$") && !name.contains(".")) name = name + ".txt";
+        if (!name.toLowerCase().matches(".*\\.(txt|text|md|epub|docx|pdf)$")) {
+            toast("支持 TXT、EPUB、DOCX 和 PDF 文件");
+            return;
+        }
+        if (name.toLowerCase().endsWith(".pdf")) {
+            final String pdfName = name;
+            new Thread(() -> {
+                String hash = null, error = null;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("无法读取这个文件");
+                    hash = savePdf(Books.readAll(in, 60 * 1024 * 1024));
+                } catch (IOException | RuntimeException e) {
+                    error = e.getMessage();
+                }
+                final String h = hash, err = error;
+                runOnUiThread(() -> {
+                    if (h != null) openPdf(h, pdfName);
+                    else toast(err == null ? "无法读取这个文件" : err);
+                });
+            }).start();
+            return;
+        }
+        final String fileName = name;
+        AlertDialog wait = new AlertDialog.Builder(this).setMessage("正在整理章节…").setCancelable(false).show();
+        new Thread(() -> {
+            String id = null, error = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("无法读取这个文件");
+                id = Books.importBook(this, fileName, Books.readAll(in, Books.MAX_BYTES));
+            } catch (IOException | RuntimeException e) {
+                error = e.getMessage() == null ? "无法读取这个文件" : e.getMessage();
+            }
+            final String bookId = id, err = error;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                if (bookId != null) openBook(bookId, Books.lastChapter(this, bookId));
+                else toast(err);
+            });
+        }).start();
+    }
+
+    private String displayName(Uri uri) {
+        String name = "";
+        try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (RuntimeException ignored) {
+        }
+        if (name == null || name.isEmpty()) {
+            String p = uri.getLastPathSegment();
+            name = p == null ? "本机书籍" : p.replaceAll(".*[/:]", "");
+        }
+        return name;
+    }
+
+    private void openBook(String id, int idx) {
+        web.loadUrl(READER + "#" + id.replaceAll("[^0-9a-f]", "") + "/" + Math.max(0, idx));
+    }
+
+    private boolean onAssetPage() {
+        return pageUrl.startsWith("file:///android_asset/") || pageUrl.startsWith(LOCAL);
     }
 
     private String asset(String name) {
@@ -313,7 +497,59 @@ public class MainActivity extends Activity implements PlayerService.Listener {
 
         @JavascriptInterface
         public void open(String url) {
-            if (url != null && url.matches("https?://\\S+")) runOnUiThread(() -> web.loadUrl(url));
+            if (url == null) return;
+            Matcher m = Pattern.compile("^tingye-book:([0-9a-f]+)/(\\d+)$").matcher(url);
+            if (m.find()) {
+                String id = m.group(1);
+                int idx = Integer.parseInt(m.group(2));
+                runOnUiThread(() -> MainActivity.this.openBook(id, idx));
+            } else if (url.matches("https?://\\S+")) runOnUiThread(() -> web.loadUrl(url));
+        }
+
+        @JavascriptInterface
+        public void pickBook() {
+            if (onAssetPage()) runOnUiThread(MainActivity.this::pickBook);
+        }
+
+        @JavascriptInterface
+        public String books() {
+            return onAssetPage() ? Books.shelf(MainActivity.this).toString() : "[]";
+        }
+
+        @JavascriptInterface
+        public void openBook(String id) {
+            if (onAssetPage() && id != null) runOnUiThread(() -> MainActivity.this.openBook(id, Books.lastChapter(MainActivity.this, id)));
+        }
+
+        @JavascriptInterface
+        public void removeBook(String id) {
+            if (onAssetPage() && id != null) Books.remove(MainActivity.this, id);
+        }
+
+        @JavascriptInterface
+        public String bookMeta(String id) {
+            return onAssetPage() && id != null ? Books.meta(MainActivity.this, id) : "";
+        }
+
+        @JavascriptInterface
+        public void savePdf(String json) {
+            if (!pageUrl.startsWith(LOCAL + "pdf.html")) return;
+            String id = null, error = null;
+            try {
+                id = Books.importJson(MainActivity.this, json);
+            } catch (IOException e) {
+                error = e.getMessage();
+            }
+            final String bookId = id, err = error;
+            runOnUiThread(() -> {
+                if (bookId != null) MainActivity.this.openBook(bookId, Books.lastChapter(MainActivity.this, bookId));
+                else toast(err == null ? "PDF 保存失败" : err);
+            });
+        }
+
+        @JavascriptInterface
+        public String chapter(String t, String id, int idx) {
+            return ok(t) && id != null ? Books.chapter(MainActivity.this, id, idx) : "";
         }
 
         @JavascriptInterface

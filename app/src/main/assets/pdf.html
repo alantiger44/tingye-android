@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>正在整理 PDF</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0e1117; color: #f3f3f5; font: 16px/1.6 system-ui, sans-serif }
+  .box { width: min(86vw, 420px); text-align: center }
+  .bar { height: 6px; border-radius: 3px; background: #2b303b; overflow: hidden; margin: 16px 0 10px }
+  .bar i { display: block; height: 100%; width: 0; background: #ff9b57; transition: width .2s }
+  .sub { color: #989fad; font-size: 14px }
+  button { margin-top: 18px; border: 0; border-radius: 12px; padding: 12px 18px; background: #222731; color: #f3f3f5; font: 600 15px system-ui }
+</style>
+<div class="box">
+  <div id="msg">正在打开 PDF…</div>
+  <div class="bar"><i id="bar"></i></div>
+  <div class="sub" id="sub">提取文字、去掉页眉页脚和公式，整理成章节</div>
+  <button id="back" hidden>返回首页</button>
+</div>
+<script type="module">
+  import * as pdfjs from '/pdfjs/pdf.min.mjs';
+  import { pdfToChapters } from '/pdftext.mjs';
+
+  pdfjs.GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.min.mjs';
+  const $ = id => document.getElementById(id);
+  const back = $('back');
+  back.onclick = () => window.TyNative && window.TyNative.home();
+  const fail = m => { $('msg').textContent = m; $('sub').textContent = ''; back.hidden = false; };
+  try {
+    const [hash, rawTitle] = location.hash.slice(1).split('|');
+    const res = await fetch('/pdffile/' + hash);
+    if (!res.ok) throw Error('找不到这个 PDF 文件');
+    const doc = await pdfjs.getDocument({ data: await res.arrayBuffer(), cMapUrl: '/pdfjs/cmaps/', cMapPacked: true, isEvalSupported: false, disableFontFace: true }).promise;
+    const book = await pdfToChapters(doc, decodeURIComponent(rawTitle || ''), (i, n) => {
+      $('msg').textContent = '正在提取文字 ' + i + ' / ' + n + ' 页';
+      $('bar').style.width = (100 * i / n) + '%';
+    });
+    if (!book.chapters.length) throw Error('这个 PDF 里没有可以朗读的文字（可能是扫描图片）');
+    $('msg').textContent = '整理好了，共 ' + book.chapters.length + ' 部分';
+    window.TyNative.savePdf(JSON.stringify(book));
+  } catch (e) {
+    fail(e && e.name === 'PasswordException' ? '这个 PDF 有密码，暂时打不开' : String(e && e.message || e));
+  }
+</script>
+</html>

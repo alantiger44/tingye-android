@@ -5,20 +5,24 @@
   if (W.__tingye) { if (W.__tingye.show) W.__tingye.show(); return; }
 
   // ---------- 正文提取 ----------
-  const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|IFRAME|SVG|BUTTON|SELECT|FORM|INS|AUDIO|VIDEO|TEMPLATE|ASIDE|NAV|FOOTER|SUP|TABLE|INPUT|TEXTAREA)$/;
-  const ADS = /(^|\s)(gadblock|adblock|ad|ads|advert|adsbygoogle|trc_related_container|foot-nav|noprint|mw-editsection|tingye-host)(\s|$)/i;
+  const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|IFRAME|SVG|BUTTON|SELECT|FORM|INS|AUDIO|VIDEO|TEMPLATE|ASIDE|NAV|FOOTER|SUP|TABLE|INPUT|TEXTAREA|FIGURE|FIGCAPTION|PRE|CANVAS|IMG|PICTURE|HEADER)$/;
+  const ADS = /(^|\s)(gadblock|adblock|ad|ads|advert|adsbygoogle|trc_related_container|foot-nav|noprint|mw-editsection|tingye-host|navbox|infobox|toc|mw-references-wrap|reflist|references|footnotes?|ltx_bibliography|ltx_bibitem|ltx_note|ltx_figure|ltx_table|ltx_tag_equation|share|social|breadcrumbs?|related|comments?|cookie)(\s|$)/i;
+  const MATH = /(^|\s)(ltx_Math|ltx_equation|ltx_equationgroup|MathJax|MathJax_Display|MathJax_Preview|katex|katex-display|mwe-math-element|math)(\s|$)/i;
+  const FORMULA = '\u2063';
   const BLOCK = /^(P|DIV|H[1-6]|LI|SECTION|ARTICLE|BLOCKQUOTE|DD|DT|PRE|UL|OL|MAIN)$/;
   const NAV = /^(上一[章页頁节節]|下一[章页頁节節]|返回(目[录錄]|[书書]页|列表|首页)?|目[录錄]|章[节節]目[录錄]|章[节節]列表|加入[书書][签簽]|[书書][签簽]|投推荐票|上一章目[录錄]下一章)$/;
   const JUNK = /^(?:[请請]收藏|本章未完|未完待[續续]|[（(]?本章完|[觉覺]得本[书書]|手[机機][阅閱][读讀]|最新[网網]址|[记記]住本站|[點点][擊击]下一[页頁]|[温溫]馨提示|友情提示|[本小]站提示)/;
   const NOTICE = /(加入[书書]架|加入[书書][签簽]|避免下次找不到|[请請][记記]得收藏|收藏本站|本站域名|[请請]{0,1}[记記]住[本我]站|[换換]源|[阅閱][读讀]最新章[节節])/;
-  const SEL = ['#chapterWarp .content', '.chapter-content .content', '#chapterWarp', '.chapter-content', '#content', '#chaptercontent', '#booktxt', '#booktext', '#BookText', '#txtcontent', '#read_content', '#readcontent', '#text-content', '.read-content', '.readcontent', '.book-content', '.entry-content', '.chapter-body', '.mw-parser-output', 'article', 'main'];
+  const SEL = ['#chapterWarp .content', '.chapter-content .content', '#chapterWarp', '.chapter-content', '#content', '#chaptercontent', '#booktxt', '#booktext', '#BookText', '#BookContent', '#htmlContent', '#novelcontent', '.novelcontent', '#nr1', '#acontent', '#TextContent', '.txtnav', '#txt', '.read-txt', '#cont-body', '#txtcontent', '#read_content', '#readcontent', '#text-content', '.read-content', '.readcontent', '.book-content', '.entry-content', '.chapter-body', '.mw-parser-output', 'article', 'main'];
 
   function walk(n, out) {
     if (n.nodeType === 3) { out.push(n.data); return; }
     if (n.nodeType !== 1) return;
     const t = n.tagName.toUpperCase();
+    if (t === 'MATH' || t === 'MJX-CONTAINER') { out.push(FORMULA); return; }
     if (SKIP.test(t) || n.hidden) return;
     const cls = typeof n.className === 'string' ? n.className : '';
+    if (MATH.test(cls)) { out.push(FORMULA); return; }
     if (ADS.test(cls) || /display:\s*none|visibility:\s*hidden/i.test(n.getAttribute('style') || '')) return;
     if (t === 'BR' || t === 'HR') { out.push('\n'); return; }
     const blk = BLOCK.test(t);
@@ -29,24 +33,44 @@
   function lines(el) {
     const out = [];
     walk(el, out);
-    return out.join('').split('\n')
+    const all = out.join('').split('\n')
+      .map(s => s.replace(/\u2063+/g, m => /[\u4e00-\u9fff]/.test(s) ? '（公式）' : ' (formula) ').replace(/\(\s*(（公式）|\(formula\))\s*\)/g, '$1'))
       .map(s => s.replace(/[ 　\t ]+/g, ' ').replace(/[​﻿]/g, '').trim())
       .filter(s => s && !NAV.test(s.replace(/[\s|｜<>«»→←]/g, '')) && !(s.length < 80 && (JUNK.test(s) || NOTICE.test(s))) && !(s.length < 60 && /(https?:\/\/|www\.)\S+/i.test(s)) && /[\p{L}\p{N}]/u.test(s));
+    // 论文读到参考文献就停
+    const end = all.findIndex((s, i) => i > 2 && /^(?:[0-9IVX]+\.?\s*)?(references|bibliography|works cited|参考文献|參考文獻|引用文献)$/i.test(s.trim()));
+    return end > 0 ? all.slice(0, end) : all;
   }
   const len = el => (el.textContent || '').replace(/\s/g, '').length;
+  // 找正文容器：先认常见网站的写法，再按“段落文字最集中”的规则打分（适合论文、百科、博客、新闻）。
   function pick(d) {
     for (const s of SEL) {
       const e = d.querySelector(s);
       if (e && len(e) > 150) return e;
     }
-    let best = null, score = 0;
-    for (const e of d.querySelectorAll('div,section,article,td')) {
-      let s = 0;
-      for (const c of e.children) if (c.tagName === 'P') s += len(c);
-      if (!s) for (const c of e.childNodes) if (c.nodeType === 3) s += c.data.trim().length;
-      if (s > score) { score = s; best = e; }
+    const score = new Map();
+    const add = (e, v) => { if (e && e !== d.documentElement) score.set(e, (score.get(e) || 0) + v); };
+    for (const p of d.querySelectorAll('p,blockquote,li,dd')) {
+      const t = len(p);
+      if (t < 25) continue;
+      const v = 1 + Math.min(3, t / 100) + ((p.textContent || '').match(/[，,。.；;！？!?]/g) || []).length * 0.25;
+      add(p.parentElement, v);
+      add(p.parentElement && p.parentElement.parentElement, v / 2);
+      add(p.parentElement && p.parentElement.parentElement && p.parentElement.parentElement.parentElement, v / 4);
     }
-    return score > 150 ? best : d.body;
+    // 没有 <p> 的老式小说站：文字直接放在 div 里，用换行分段
+    for (const e of d.querySelectorAll('div,td,section')) {
+      let t = 0;
+      for (const c of e.childNodes) if (c.nodeType === 3) t += c.data.trim().length;
+      if (t > 60) add(e, t / 60);
+    }
+    let best = null, top = 0;
+    for (const [e, v] of score) {
+      const links = [...e.querySelectorAll('a')].reduce((n, a) => n + len(a), 0);
+      const real = v * (1 - Math.min(0.9, links / Math.max(1, len(e))));
+      if (real > top) { top = real; best = e; }
+    }
+    return best && len(best) > 60 ? best : d.body;
   }
   function titleOf(d) {
     const h = d.querySelector('h1');
@@ -85,6 +109,7 @@
     return new DOMParser().parseFromString(html, 'text/html');
   }
   async function chapter(url, d) {
+    if (/^tingye-book:/.test(url) && typeof localChapter === 'function') return localChapter(url);
     d = d || await getDoc(url);
     const title = titleOf(d);
     let ps = lines(pick(d));
@@ -110,12 +135,27 @@
   // ---------- 分段 ----------
   function clean(s) {
     return s.replace(/【([^】]*)】/g, '，$1，').replace(/https?:\/\/\S+/gi, '')
+      .replace(/\s*\[(?:\d+(?:\s*[,，–—-]\s*\d+)*|[a-z]|citation needed|需要[^\]]{0,8})\]/gi, '')
+      .replace(/\(\s*(?:\d+(?:\s*[,，–-]\s*\d+)*)\s*\)(?=[\s.,;。，；]|$)/g, '')
       .replace(/[﹏─_=*~#^<>]/g, '').replace(/\.{3,}|…+/g, '……').trim();
   }
   // 分段：尽量整段打包（首段短、之后越来越长），每段记录各自原文段落的位置，方便跟读高亮。
+  function sentences(text) {
+    const out = [], re = /[。！？!?；;…]+[”’」』）)"']*|\.(?=["')\]]?\s+["'(\[]?[A-Z0-9\u4e00-\u9fff])|\.["')\]]?$/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      const end = m.index + m[0].length;
+      out.push(text.slice(last, end));
+      last = end;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out.map(x => x.trim()).filter(Boolean);
+  }
   function plan(ch) {
     const out = [], LIM = [80, 200, 400];
     const limit = () => LIM[Math.min(out.length, LIM.length - 1)];
+    // 英文一个字母比一个汉字读得快，按“读的时长”估算长度
+    const wl = t => { let n = 0; for (const c of t) n += /[\u3000-\u9fff\uff00-\uffef]/.test(c) ? 1 : 0.4; return n; };
     let cur = '', spans = [];
     const push = () => { if (cur) out.push({ t: cur, p: spans.map(x => x.p), spans }); cur = ''; spans = []; };
     const add = (s, p) => {
@@ -127,18 +167,19 @@
     for (const [raw, p] of all) {
       const text = clean(raw);
       if (!text || !/[\p{L}\p{N}]/u.test(text)) continue;
-      if (cur && cur.length + 1 + text.length <= limit()) { add(text, p); continue; }
-      for (let s of text.match(/[^。！？!?；;…]+[。！？!?；;…]*[”’」』）)]*|[。！？!?；;…]+[”’」』）)]*/g) || [text]) {
+      if (cur && wl(cur) + 1 + wl(text) <= limit()) { add(text, p); continue; }
+      for (let s of sentences(text)) {
         s = s.trim();
-        while (s.length > limit()) {
+        while (wl(s) > limit() && s.length > 30) {
           push();
           let k = s.slice(0, limit()).search(/[，,、：:；;](?=[^，,、：:；;]*$)/);
+          if (k < 15) k = s.slice(0, limit()).lastIndexOf(' ');
           if (k < 15) k = limit() - 1;
           add(s.slice(0, k + 1), p); push();
           s = s.slice(k + 1).trim();
         }
         if (!s) continue;
-        if (cur && cur.length + 1 + s.length > limit()) push();
+        if (cur && wl(cur) + 1 + wl(s) > limit()) push();
         add(s, p);
       }
     }
@@ -153,6 +194,18 @@
   const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
   const AHEAD = 2;
   const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem('tingye-app-' + k) || 'null'); localStorage.setItem('tingye-app-' + k, JSON.stringify(v)); } catch {} return null; };
+  // 本机书籍（TXT/EPUB/DOCX/PDF）在 reader.html 里打开，章节地址写作 tingye-book:书ID/章序号
+  const LOCAL = location.protocol === 'file:' && /\/reader\.html$/.test(location.pathname);
+  function localChapter(url) {
+    const m = /^tingye-book:([0-9a-f]+)\/(\d+)$/.exec(url);
+    if (!m) throw Error('本机书籍地址不对');
+    const raw = call('chapter', m[1], +m[2]);
+    if (!raw) throw Error('这一章读取失败');
+    const o = JSON.parse(raw);
+    const ps = o.text.split('\n').map(x => x.trim()).filter(x => x && /[\p{L}\p{N}]/u.test(x));
+    if (!ps.length) throw Error('这一章没有文字');
+    return { url, title: o.title, ps, book: o.book, next: o.idx + 1 < o.count ? 'tingye-book:' + m[1] + '/' + (o.idx + 1) : null };
+  }
   const S = { ch: null, chunks: [], box: null, i: 0, queue: [], q: 0, ids: new Map(), playing: false, mine: false, sent: 0, rate: 1 };
   const idOf = it => it.ch.url + '#' + it.i;
   const pack = (a, b) => S.queue.slice(a, b).map(it => ({ id: idOf(it), t: it.t, title: it.ch.title, url: it.ch.url }));
@@ -206,7 +259,8 @@
     if (!live) {
       const h = D.querySelector('h1');
       if (h) h.textContent = ch.title;
-      try { history.replaceState(history.state, '', ch.url); } catch {}
+      const target = /^tingye-book:/.test(ch.url) ? '#' + ch.url.slice(12) : ch.url;
+      try { history.replaceState(history.state, '', target); } catch {}
       if (ch.title) D.title = ch.title;
       if (D.visibilityState === 'visible') W.scrollTo(0, 0);
     }
@@ -380,9 +434,9 @@
   pill.style.cssText = 'display:none;position:fixed;right:14px;bottom:18px;z-index:2147483647;width:48px;height:48px;border-radius:24px;background:#ff9b57;color:#231908;font:700 20px/48px system-ui;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.35)';
   pill.onclick = () => { pill.style.display = 'none'; host.style.display = ''; };
 
-  const box0 = pick(D);
-  const linkLen = box0 === D.body ? Infinity : [...box0.querySelectorAll('a')].reduce((n, a) => n + len(a), 0);
-  if (box0 === D.body || linkLen > len(box0) * 0.4) {
+  const box0 = LOCAL ? null : pick(D);
+  const linkLen = LOCAL ? 0 : box0 === D.body ? Infinity : [...box0.querySelectorAll('a')].reduce((n, a) => n + len(a), 0);
+  if (!LOCAL && (box0 === D.body || linkLen > len(box0) * 0.4)) {
     // 不是章节页（目录、首页等）：只留一个回首页的小按钮
     pill.textContent = '⌂';
     pill.style.display = 'block';
@@ -398,11 +452,12 @@
   ui();
 
   status('正在整理本章…');
-  const here = location.href.replace(/#.*$/, '');
-  chapter(here, D).then(ch => {
+  const here = LOCAL ? 'tingye-book:' + location.hash.slice(1) : location.href.replace(/#.*$/, '');
+  if (LOCAL) S.box = D.getElementById('content');
+  chapter(here, LOCAL ? null : D).then(ch => {
     addChapter(ch);
     S.ch = ch; S.chunks = ch.plan;
-    render(ch, true);
+    render(ch, !LOCAL);
     title.textContent = ch.title || D.title;
     const saved = (store('pos') || {})[here];
     const at = saved && saved.i > 0 && saved.i < S.chunks.length ? saved.i : 0;
