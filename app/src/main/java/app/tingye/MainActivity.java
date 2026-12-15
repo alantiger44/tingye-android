@@ -26,6 +26,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -359,29 +360,22 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         return out.toByteArray();
     }
 
-    // ---------- 云端男声设置 ----------
+    // ---------- 云端声音设置（一律免费模型） ----------
 
     private void showSetup() {
-        if (!Tts.ready(this)) {
+        if (Tts.key(this).isEmpty()) {
             askKey();
             return;
         }
-        boolean paid = Tts.PAID.equals(Tts.model(this));
-        String[] items = {"重新复刻声音 / 更换 Key", paid ? "改用免费模型" : "改用付费稳定模型", "清除本机语音缓存"};
+        String[] items = {"更换 Key / 复刻平静男声", "清除本机语音缓存"};
         new AlertDialog.Builder(this)
-                .setTitle("云端男声 · " + (paid ? "付费稳定模型" : "免费模型"))
+                .setTitle("云端声音 · 免费模型")
                 .setItems(items, (d, which) -> {
                     if (which == 0) askKey();
-                    else if (which == 1) {
-                        Tts.prefs(this).edit().putString("model", paid ? Tts.FREE : Tts.PAID).apply();
-                        toast(paid ? "已改用免费模型" : "已改用付费稳定模型");
-                        refreshPage();
-                    } else {
-                        new Thread(() -> {
-                            Tts.clearCache(this);
-                            runOnUiThread(() -> toast("已清除本机语音缓存"));
-                        }).start();
-                    }
+                    else new Thread(() -> {
+                        Tts.clearCache(this);
+                        runOnUiThread(() -> toast("已清除本机语音缓存"));
+                    }).start();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -393,27 +387,53 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         int pad = (int) (20 * getResources().getDisplayMetrics().density);
         box.setPadding(pad, pad / 2, pad, 0);
         TextView msg = new TextView(this);
-        msg.setText("1. 在 fish.audio 注册并登录\n2. 打开 API Keys 页面，新建一个 Key 并复制\n3. 粘贴到下面，选择模型\n\n"
-                + "App 会用内置的平静男声样音，在你自己的 Fish Audio 账号里复刻这个声音。"
-                + "朗读的文字会发送到 Fish Audio 合成。\n\n"
-                + "免费模型不收费，但高峰期可能排队；付费稳定模型中文约每千字 0.045 美元，需先在 fish.audio 充值。");
+        msg.setText("1. 在 fish.audio 注册并登录\n2. 打开 API Keys 页面，新建一个 Key 并复制\n3. 粘贴到下面\n\n"
+                + "听页一律使用免费模型，不会扣费（高峰期可能排队）。"
+                + "「复刻平静男声」会用内置样音在你的账号里复刻一个私有声音；"
+                + "「只保存 Key」则直接用声音库里的公共声音。朗读的文字会发送到 Fish Audio 合成。");
         msg.setTextSize(14);
         box.addView(msg);
         EditText key = new EditText(this);
-        key.setHint("粘贴 Fish Audio API Key");
+        key.setHint(Tts.key(this).isEmpty() ? "粘贴 Fish Audio API Key" : "API Key（留空沿用已保存的）");
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setSingleLine(true);
         box.addView(key);
         new AlertDialog.Builder(this)
-                .setTitle("设置云端男声")
+                .setTitle("设置云端声音")
                 .setView(box)
-                .setPositiveButton("免费模型", (d, w) -> cloneWith(key.getText().toString().trim(), Tts.FREE))
-                .setNeutralButton("付费模型", (d, w) -> cloneWith(key.getText().toString().trim(), Tts.PAID))
+                .setPositiveButton("复刻平静男声", (d, w) -> cloneWith(key.getText().toString().trim()))
+                .setNeutralButton("只保存 Key", (d, w) -> keyOnly(key.getText().toString().trim()))
                 .setNegativeButton("取消", null)
                 .show();
     }
 
-    private void cloneWith(String typed, String model) {
+    private void keyOnly(String typed) {
+        String key = typed.isEmpty() ? Tts.key(this) : typed;
+        if (!key.matches("\\S{16,256}")) {
+            toast("请粘贴 Fish Audio 的 API Key");
+            return;
+        }
+        AlertDialog wait = new AlertDialog.Builder(this).setMessage("正在检查 Key，并从声音库挑选声音…").setCancelable(false).show();
+        new Thread(() -> {
+            String result;
+            try {
+                Tts.checkKey(key);
+                Tts.prefs(this).edit().putString("key", key).apply();
+                int n = Tts.seed(this);
+                result = "已保存 Key" + (n > 0 ? "，并从声音库加了 " + n + " 种声音" : "") + "。在首页选择朗读声音（全部免费）。";
+            } catch (IOException e) {
+                result = Tts.message(e);
+            }
+            final String text = result;
+            runOnUiThread(() -> {
+                wait.dismiss();
+                new AlertDialog.Builder(this).setMessage(text).setPositiveButton("好", null).show();
+                refreshPage();
+            });
+        }).start();
+    }
+
+    private void cloneWith(String typed) {
         String key = typed.isEmpty() ? Tts.key(this) : typed;
         if (!key.matches("\\S{16,256}")) {
             toast("请粘贴 Fish Audio 的 API Key");
@@ -432,12 +452,17 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                     wav = readAll(in);
                 }
                 String voice = Tts.cloneVoice(key, wav, "听页 · 平静男声");
-                Tts.prefs(this).edit().putString("key", key).putString("voice", voice).putString("model", model).apply();
+                Tts.prefs(this).edit().putString("key", key).putString("voice", voice).putString("model", Tts.FREE).putString("cur", "calm").apply();
                 try {
-                    Tts.speak(key, model, voice, "你好，我是听页的朗读声音。");
-                    result = "云端男声已就绪（" + (Tts.PAID.equals(model) ? "付费稳定模型" : "免费模型") + "）";
+                    Tts.speak(key, Tts.FREE, voice, "你好，我是听页的朗读声音。");
+                    result = "平静男声已就绪（免费模型）";
                 } catch (IOException e) {
                     result = "声音已复刻，但试合成失败：" + Tts.message(e);
+                }
+                try {
+                    int n = Tts.seed(this);
+                    if (n > 0) result += "。另外从声音库加了 " + n + " 种声音，可以在首页切换。";
+                } catch (IOException ignored) {
                 }
             } catch (IOException e) {
                 result = Tts.message(e);
@@ -449,6 +474,37 @@ public class MainActivity extends Activity implements PlayerService.Listener {
                 refreshPage();
             });
         }).start();
+    }
+
+    /** 声音库的结果送回首页 */
+    private void lib(JSONObject o) {
+        runOnUiThread(() -> web.evaluateJavascript("window.__tyLib&&window.__tyLib(" + o + ")", null));
+    }
+
+    private void libAsync(String kind, Job job) {
+        new Thread(() -> {
+            JSONObject o;
+            try {
+                o = job.run();
+                if (o == null) o = new JSONObject();
+                if (!o.has("kind")) o.put("kind", kind);
+            } catch (IOException | JSONException e) {
+                o = new JSONObject();
+                try {
+                    o.put("kind", "error").put("error", e instanceof IOException ? Tts.message(e) : "出错了");
+                } catch (JSONException ignored) {
+                }
+            }
+            try {
+                o.put("state", Tts.state(this));
+            } catch (JSONException ignored) {
+            }
+            lib(o);
+        }).start();
+    }
+
+    interface Job {
+        JSONObject run() throws IOException, JSONException;
     }
 
     private void refreshPage() {
@@ -473,7 +529,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             o = p != null ? p.status() : new JSONObject();
             try {
                 o.put("ready", Tts.ready(MainActivity.this));
-                o.put("paid", Tts.PAID.equals(Tts.model(MainActivity.this)));
+                o.put("voice", Tts.name(MainActivity.this, Tts.cur(MainActivity.this)));
                 if (p == null) {
                     o.put("playing", false);
                     o.put("rate", Tts.prefs(MainActivity.this).getFloat("rate", 1f));
@@ -488,6 +544,100 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         @JavascriptInterface
         public void setup() {
             runOnUiThread(MainActivity.this::showSetup);
+        }
+
+        // ---- 声音（只在 App 自己的首页可用） ----
+        @JavascriptInterface
+        public String voiceState() {
+            return onAssetPage() ? Tts.state(MainActivity.this).toString() : "{}";
+        }
+
+        @JavascriptInterface
+        public void setVoice(String sel) {
+            if (!onAssetPage() || sel == null || Tts.ref(MainActivity.this, sel).isEmpty()) return;
+            Tts.prefs(MainActivity.this).edit().putString("cur", sel).apply();
+        }
+
+        @JavascriptInterface
+        public void setDialogue(String sel) {
+            if (!onAssetPage() || sel == null) return;
+            if (!sel.isEmpty() && Tts.ref(MainActivity.this, sel).isEmpty()) return;
+            Tts.prefs(MainActivity.this).edit().putString("dlg", sel).apply();
+        }
+
+        @JavascriptInterface
+        public void seed() {
+            if (!onAssetPage()) return;
+            libAsync("seeded", () -> new JSONObject().put("count", Tts.seed(MainActivity.this)));
+        }
+
+        @JavascriptInterface
+        public void libSearch(int cat, String q, int page) {
+            if (!onAssetPage()) return;
+            String query = q == null ? "" : q.trim();
+            libAsync("list", () -> {
+                JSONArray items;
+                String label;
+                if (query.isEmpty() && cat >= 0 && cat < Tts.CATS.length) {
+                    items = Tts.searchCat(MainActivity.this, cat, page);
+                    label = Tts.CATS[cat][0];
+                } else {
+                    items = Tts.search(MainActivity.this, query, query.matches("[\\x00-\\x7f]+") ? "" : "zh", page);
+                    label = query.isEmpty() ? "热门" : "搜索：" + query;
+                }
+                return new JSONObject().put("items", items).put("page", page).put("label", label);
+            });
+        }
+
+        @JavascriptInterface
+        public void libAdd(String id, String title, String src) {
+            if (!onAssetPage() || !Tts.isId(id)) return;
+            libAsync("added", () -> {
+                String name = Tts.add(MainActivity.this, id, title, src, "");
+                return new JSONObject().put("id", id).put("note", "已添加「" + name + "」");
+            });
+        }
+
+        @JavascriptInterface
+        public void libRemove(String id) {
+            if (!onAssetPage() || !Tts.isId(id)) return;
+            libAsync("removed", () -> {
+                Tts.remove(MainActivity.this, id);
+                return new JSONObject().put("id", id).put("note", "已删除");
+            });
+        }
+
+        @JavascriptInterface
+        public void libPaste(String text, String name) {
+            if (!onAssetPage() || text == null) return;
+            Matcher m = Pattern.compile("[0-9a-fA-F]{32}").matcher(text);
+            if (!m.find()) {
+                libAsync("error", () -> new JSONObject().put("kind", "error").put("error", "没找到 32 位声音 ID"));
+                return;
+            }
+            String id = m.group().toLowerCase();
+            libAsync("added", () -> {
+                String t = Tts.title(MainActivity.this, id);
+                String n = Tts.add(MainActivity.this, id, name == null || name.trim().isEmpty() ? t : name.trim(), t, "");
+                return new JSONObject().put("id", id).put("note", "已添加「" + n + "」");
+            });
+        }
+
+        @JavascriptInterface
+        public void libPreview(String sel) {
+            if (!onAssetPage() || sel == null) return;
+            PlayerService p = PlayerService.inst;
+            if (p != null) runOnUiThread(p::pause);
+            libAsync("preview", () -> {
+                String ref = Tts.isId(sel) ? sel : Tts.ref(MainActivity.this, sel);
+                if (ref.isEmpty()) return new JSONObject().put("kind", "error").put("error", "平静男声还没复刻：点「设置」→「复刻平静男声」");
+                File f = Tts.synth(MainActivity.this, "嗨，我来为你朗读。夜深了，门外突然传来一阵脚步声。", ref, "");
+                byte[] b;
+                try (InputStream in = new FileInputStream(f)) {
+                    b = readAll(in);
+                }
+                return new JSONObject().put("id", sel).put("audio", java.util.Base64.getEncoder().encodeToString(b));
+            });
         }
 
         @JavascriptInterface
@@ -556,7 +706,13 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         public void play(String t, String items, int start) {
             if (!ok(t)) return;
             if (!Tts.ready(MainActivity.this)) {
-                runOnUiThread(MainActivity.this::showSetup);
+                runOnUiThread(() -> {
+                    if (Tts.key(MainActivity.this).isEmpty()) showSetup();
+                    else {
+                        toast("先在首页选一个朗读声音");
+                        web.loadUrl(HOME);
+                    }
+                });
                 return;
             }
             PlayerService.run(MainActivity.this, p -> p.setQueue(items, start));

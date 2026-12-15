@@ -166,7 +166,8 @@
     return out.map(x => x.trim()).filter(Boolean);
   }
   function plan(ch) {
-    const out = [], LIM = [80, 200, 400];
+    // 电脑合成比云端慢，开头几段切短一点，先出声音
+    const out = [], LIM = CFG.engine === 'pc' ? [40, 100, 200, 300] : [80, 200, 400];
     const limit = () => LIM[Math.min(out.length, LIM.length - 1)];
     // 英文一个字母比一个汉字读得快，按“读的时长”估算长度
     const wl = t => { let n = 0; for (const c of t) n += /[\u3000-\u9fff\uff00-\uffef]/.test(c) ? 1 : 0.4; return n; };
@@ -350,7 +351,7 @@
     const st = stat();
     S.rate = st.rate || S.rate;
     setupBtn.style.display = st.ready ? 'none' : 'block';
-    if (!st.ready) status('先设置云端男声（只需一次）');
+    if (!st.ready) status('先设置云端声音（只需一次）');
     const q = st.id ? S.ids.get(st.id) : undefined;
     if (q !== undefined) {
       S.mine = true;
@@ -407,7 +408,7 @@
     '</style><div class="p"><div class="top"><button class="x" data-a="home" aria-label="首页">⌂</button><span class="t"></span><span class="n"></span><button class="x" data-a="hide" aria-label="收起">×</button></div>' +
     '<div class="bar"><i></i></div><div class="st" role="status"></div><div class="lk"></div>' +
     '<div class="row"><button data-a="back" aria-label="上一段">«</button><button class="pl" data-a="play">▶ 播放</button><button data-a="fwd" aria-label="下一段">»</button><button data-a="next">下一章</button><button data-a="rate"></button></div>' +
-    '<button class="su" data-a="setup">设置云端男声</button></div>';
+    '<button class="su" data-a="setup">设置云端声音</button></div>';
   const $ = s => root.querySelector(s);
   const title = $('.t'), st = $('.st'), lk = $('.lk'), playBtn = $('.pl'), rateBtn = $('[data-a="rate"]'), setupBtn = $('.su');
   function status(m) { st.textContent = m || ''; }
@@ -477,7 +478,7 @@
     const saved = (store('pos') || {})[here];
     const at = saved && saved.i > 0 && saved.i < S.chunks.length ? saved.i : 0;
     setPos(at);
-    status(at ? '已回到上次听到的位置，点 ▶ 继续' : '点 ▶ 开始用云端男声朗读');
+    status(at ? '已回到上次听到的位置，点 ▶ 继续' : '点 ▶ 开始朗读');
     sync();
   }, e => status(String(e.message || e)));
 })();

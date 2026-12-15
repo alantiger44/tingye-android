@@ -3,6 +3,7 @@ package app.tingye;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -16,13 +17,31 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.net.URLEncoder;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
-/** Fish Audio 云端合成与声音复刻。只在后台线程调用。 */
+/** Fish Audio 云端合成、声音库与声音复刻。网络调用只在后台线程。一律使用免费模型。 */
 final class Tts {
     static final String FREE = "s3-pro-free";
-    static final String PAID = "s3-pro";
+    /** 声音库的分类：标签、说明、搜索词、语言 */
+    static final String[][] CATS = {
+            {"轻松幽默", "活泼俏皮，适合轻松搞笑的小说", "幽默|搞笑|活泼|俏皮", "zh"},
+            {"论文讲解", "清楚平稳，适合论文和知识类文章", "讲解|科普|知识|老师", "zh"},
+            {"新闻播音", "字正腔圆，适合论文、新闻、说明文", "新闻播音|播音|新闻|主持", "zh"},
+            {"纪录片旁白", "沉稳大气，适合历史、正剧", "纪录片|男旁白|旁白|解说", "zh"},
+            {"温柔女声", "柔和亲切，适合言情、日常", "温柔女声|温柔|女声", "zh"},
+            {"少年", "青春有活力，适合校园、热血", "少年|男生|少年音", "zh"},
+            {"少女", "清亮可爱，适合轻小说", "少女|可爱女声|元气", "zh"},
+            {"大叔", "低沉有磁性", "大叔|磁性男声|磁性", "zh"},
+            {"老人", "苍老慈祥，适合长辈角色", "老爷爷|老人|老奶奶|奶奶", "zh"},
+            {"悬疑", "低沉神秘，适合悬疑、恐怖", "悬疑|恐怖|神秘", "zh"},
+            {"英文论文", "英文旁白，适合英文论文", "narrator|documentary|professor|teacher", "en"},
+    };
     private static final String API = "https://api.fish.audio";
     private static final long CACHE_LIMIT = 200L * 1024 * 1024;
 
@@ -36,11 +55,87 @@ final class Tts {
 
     static String voice(Context c) { return prefs(c).getString("voice", ""); }
 
-    static String model(Context c) {
-        return PAID.equals(prefs(c).getString("model", FREE)) ? PAID : FREE;
+    /** 只用免费模型，不会扣费 */
+    static String model(Context c) { return FREE; }
+
+    static boolean isId(String s) { return s != null && s.matches("[0-9a-f]{32}"); }
+
+    /** 声音库里加进来的声音：[{id,title,src,cat}] */
+    static JSONArray voices(Context c) {
+        try {
+            JSONArray a = new JSONArray(prefs(c).getString("voices", "[]")), out = new JSONArray();
+            for (int i = 0; i < a.length() && out.length() < 40; i++) {
+                JSONObject v = a.optJSONObject(i);
+                if (v != null && isId(v.optString("id")) && !v.optString("title").isEmpty()) out.put(v);
+            }
+            return out;
+        } catch (JSONException e) {
+            return new JSONArray();
+        }
     }
 
-    static boolean ready(Context c) { return !key(c).isEmpty() && !voice(c).isEmpty(); }
+    static void saveVoices(Context c, JSONArray a) { prefs(c).edit().putString("voices", a.toString()).apply(); }
+
+    /** 朗读声音："calm"（复刻的平静男声）或声音库里的 ID */
+    static String cur(Context c) {
+        String s = prefs(c).getString("cur", "");
+        if ("calm".equals(s) && !voice(c).isEmpty()) return s;
+        if (isId(s) && has(c, s)) return s;
+        if (!voice(c).isEmpty()) return "calm";
+        JSONArray a = voices(c);
+        return a.length() > 0 ? a.optJSONObject(0).optString("id") : "";
+    }
+
+    /** 对话声音：""（不区分）、"calm" 或 ID */
+    static String dlg(Context c) {
+        String s = prefs(c).getString("dlg", "");
+        return ("calm".equals(s) && !voice(c).isEmpty()) || (isId(s) && has(c, s)) ? s : "";
+    }
+
+    static boolean has(Context c, String id) {
+        JSONArray a = voices(c);
+        for (int i = 0; i < a.length(); i++) if (id.equals(a.optJSONObject(i).optString("id"))) return true;
+        return false;
+    }
+
+    static String ref(Context c, String sel) {
+        if ("calm".equals(sel)) return voice(c);
+        return isId(sel) ? sel : "";
+    }
+
+    static String name(Context c, String sel) {
+        if (sel.isEmpty()) return "";
+        if ("calm".equals(sel)) return "平静男声";
+        JSONArray a = voices(c);
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject v = a.optJSONObject(i);
+            if (sel.equals(v.optString("id"))) return v.optString("title");
+        }
+        return "";
+    }
+
+    static boolean ready(Context c) { return !key(c).isEmpty() && !ref(c, cur(c)).isEmpty(); }
+
+    /** 给首页看的声音状态 */
+    static JSONObject state(Context c) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("hasKey", !key(c).isEmpty());
+            o.put("cloned", !voice(c).isEmpty());
+            o.put("ready", ready(c));
+            o.put("cur", cur(c));
+            o.put("curName", name(c, cur(c)));
+            o.put("dlg", dlg(c));
+            o.put("dlgName", name(c, dlg(c)));
+            o.put("voices", voices(c));
+            o.put("seeded", prefs(c).getBoolean("seeded", false));
+            JSONArray cats = new JSONArray();
+            for (String[] x : CATS) cats.put(new JSONObject().put("label", x[0]).put("hint", x[1]));
+            o.put("cats", cats);
+        } catch (JSONException ignored) {
+        }
+        return o;
+    }
 
     /** 带 HTTP 状态码的失败，消息已是给用户看的中文。 */
     static final class Fail extends IOException {
@@ -53,10 +148,10 @@ final class Tts {
     }
 
     static String reason(int code, String detail, boolean free) {
-        if (code == 401) return "Fish Audio 的 Key 无效，请在首页重新设置云端男声";
-        if (code == 402) return "余额不足：付费模型要先在 fish.audio 充值，或在首页改用免费模型";
+        if (code == 401) return "Fish Audio 的 Key 无效，请在首页重新设置";
+        if (code == 402) return "免费额度暂时不可用，请稍后再试（听页只用免费模型，不会扣费）";
         if (code == 403) return "这个 Key 没有权限（创建时请勾选 tts:write）";
-        if (code == 404) return "云端找不到复刻的声音，请在首页重新设置";
+        if (code == 404) return "云端找不到这个声音（可能被作者删除了），请在首页换一个声音";
         if (code == 429) return "请求太频繁，请稍后再试";
         if (code >= 500) return "云端繁忙，请稍后重试" + (free ? "（免费模型高峰期会排队）" : "");
         return "云端合成失败（HTTP " + code + "）" + (detail.isEmpty() ? "" : "：" + detail);
@@ -99,7 +194,7 @@ final class Tts {
     }
 
     /** 调用 /v1/tts，返回 MP3 字节；繁忙时自动重试两次。 */
-    static byte[] speak(String key, String model, String voice, String text) throws IOException {
+    static byte[] speak(String key, String model, Object voice, String text) throws IOException {
         JSONObject body = new JSONObject();
         try {
             body.put("text", text);
@@ -148,18 +243,108 @@ final class Tts {
         }
     }
 
-    /** 合成一段文字，结果按文字缓存在本机。 */
+    /** 引号“”「」里的对话和旁白分开（规则和 iPhone 版一样）。返回 [声音, 文字] 列表。 */
+    static List<String[]> turns(String text, String narr, String dlg) {
+        List<String[]> out = new ArrayList<>();
+        if (dlg.isEmpty() || dlg.equals(narr)) {
+            out.add(new String[]{narr, text});
+            return out;
+        }
+        final String open = "“「『", close = "”」』";
+        boolean inQ = false;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (open.indexOf(ch) >= 0) break;
+            if (close.indexOf(ch) >= 0) { inQ = true; break; }
+        }
+        StringBuilder cur = new StringBuilder();
+        String before = "";
+        for (int i = 0; i <= text.length(); i++) {
+            char ch = i < text.length() ? text.charAt(i) : 0;
+            boolean isOpen = ch != 0 && open.indexOf(ch) >= 0, isClose = ch != 0 && close.indexOf(ch) >= 0;
+            if (isClose) cur.append(ch);
+            if (isOpen || isClose || ch == 0) {
+                if (isOpen) {
+                    String prev = cur.length() > 0 ? cur.toString() : (out.isEmpty() ? "" : out.get(out.size() - 1)[1]);
+                    prev = prev.trim();
+                    before = prev.isEmpty() ? "" : prev.substring(prev.length() - 1);
+                }
+                flush(out, cur, inQ, before, narr, dlg);
+                if (isOpen) { inQ = true; cur.append(ch); }
+                if (isClose) inQ = false;
+                continue;
+            }
+            cur.append(ch);
+        }
+        if (out.isEmpty()) out.add(new String[]{narr, text});
+        return out;
+    }
+
+    private static int letters(String t) {
+        int n = 0;
+        for (int i = 0; i < t.length(); ) {
+            int cp = t.codePointAt(i);
+            if (Character.isLetterOrDigit(cp)) n++;
+            i += Character.charCount(cp);
+        }
+        return n;
+    }
+
+    private static void flush(List<String[]> out, StringBuilder cur, boolean q, String before, String narr, String dlg) {
+        String t = cur.toString();
+        cur.setLength(0);
+        if (t.trim().isEmpty()) return;
+        String[] last = out.isEmpty() ? null : out.get(out.size() - 1);
+        if (letters(t) == 0) {
+            if (last != null) last[1] += t;
+            else cur.append(t);
+            return;
+        }
+        boolean said = letters(t) >= 6 || t.substring(1).matches("(?s).*[。！？!?…，,、～~—].*") || before.isEmpty() || "：:，,。！？!?".contains(before);
+        String voice = q && said ? dlg : narr;
+        if (last != null && last[0].equals(voice)) last[1] += t;
+        else out.add(new String[]{voice, t});
+    }
+
+    private static volatile boolean noMulti = false;
+
+    /** 合成一段文字（当前朗读声音 + 对话声音），结果缓存在本机。 */
     static File synth(Context c, String text) throws IOException {
-        String voice = voice(c), model = model(c), key = key(c);
-        if (key.isEmpty() || voice.isEmpty()) throw new Fail(0, "请先在首页设置云端男声");
+        return synth(c, text, ref(c, cur(c)), ref(c, dlg(c)));
+    }
+
+    static File synth(Context c, String text, String narr, String dlg) throws IOException {
+        String model = model(c), key = key(c);
+        if (key.isEmpty()) throw new Fail(0, "请先在首页设置 Fish Audio 的 Key");
+        if (narr.isEmpty()) throw new Fail(0, "请先在首页选择朗读声音");
         File dir = new File(c.getCacheDir(), "tts");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法写入缓存");
-        File f = new File(dir, hash(voice + "\u0001" + model + "\u0001" + text) + ".mp3");
+        List<String[]> parts = turns(text, narr, dlg);
+        Object refs = narr;
+        String body = text;
+        boolean multi = false;
+        if (parts.size() == 1) refs = parts.get(0)[0];
+        else if (!noMulti) {
+            StringBuilder sb = new StringBuilder();
+            for (String[] p : parts) sb.append("<|speaker:").append(p[0].equals(dlg) ? 1 : 0).append("|>").append(p[1]);
+            body = sb.toString();
+            refs = new JSONArray().put(narr).put(dlg);
+            multi = true;
+        }
+        File f = new File(dir, hash(refs + "\u0001" + model + "\u0001" + body) + ".mp3");
         if (f.length() > 400) {
             f.setLastModified(System.currentTimeMillis());
             return f;
         }
-        byte[] audio = speak(key, model, voice, text);
+        byte[] audio;
+        try {
+            audio = speak(key, model, refs, body);
+        } catch (Fail e) {
+            if (!multi || (e.code != 400 && e.code != 422)) throw e;
+            // 免费模型不接受一次两个声音时，改用旁白一个声音
+            noMulti = true;
+            return synth(c, text, narr, dlg);
+        }
         File tmp = new File(dir, f.getName() + ".part");
         FileOutputStream out = new FileOutputStream(tmp);
         out.write(audio);
@@ -167,6 +352,164 @@ final class Tts {
         if (!tmp.renameTo(f)) throw new IOException("无法写入缓存");
         prune(dir);
         return f;
+    }
+
+    // ---------- 声音库 ----------
+
+    /** 检查 Key 能不能用 */
+    static void checkKey(String key) throws IOException {
+        HttpURLConnection h = open("/model?page_size=1&self=true", key);
+        try {
+            int code = h.getResponseCode();
+            byte[] body = readAll(code < 400 ? h.getInputStream() : h.getErrorStream());
+            if (code == 401 || code == 403) throw new Fail(code, "Key 不能用：" + reason(code, detail(body), true));
+        } finally {
+            h.disconnect();
+        }
+    }
+
+    private static JSONObject item(JSONObject m) {
+        String id = m.optString("_id", "");
+        if (!isId(id)) return null;
+        String vis = m.optString("visibility", "public"), state = m.optString("state", "trained"), type = m.optString("type", "tts");
+        if (!"public".equals(vis) || !"trained".equals(state) || !"tts".equals(type) || m.optBoolean("dmca_taken_down", false)) return null;
+        try {
+            JSONObject o = new JSONObject();
+            String title = m.optString("title", "未命名").replaceAll("\\s+", " ").trim();
+            String desc = m.optString("description", "").replaceAll("\\s+", " ").trim();
+            o.put("id", id);
+            o.put("title", title.length() > 24 ? title.substring(0, 24) : title);
+            o.put("desc", desc.length() > 90 ? desc.substring(0, 90) : desc);
+            o.put("uses", m.optLong("task_count", 0));
+            JSONArray langs = m.optJSONArray("languages");
+            o.put("langs", langs == null ? new JSONArray() : langs);
+            return o;
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    /** 搜索 Fish Audio 公共声音库，按使用次数排序。 */
+    static JSONArray search(Context c, String q, String lang, int page) throws IOException {
+        StringBuilder path = new StringBuilder("/model?page_size=15&sort_by=task_count&page_number=").append(Math.max(1, page));
+        if (q != null && !q.isEmpty()) path.append("&title=").append(URLEncoder.encode(q, "UTF-8"));
+        if (lang != null && !lang.isEmpty()) path.append("&language=").append(lang);
+        HttpURLConnection h = open(path.toString(), key(c));
+        try {
+            int code = h.getResponseCode();
+            byte[] body = readAll(code < 400 ? h.getInputStream() : h.getErrorStream());
+            if (code != 200) throw new Fail(code, reason(code, detail(body), true));
+            JSONObject o = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            JSONArray items = o.optJSONArray("items"), out = new JSONArray();
+            if (items == null) return out;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject m = items.optJSONObject(i);
+                JSONObject it = m == null ? null : item(m);
+                if (it == null) continue;
+                JSONArray langs = it.optJSONArray("langs");
+                boolean okLang = lang == null || lang.isEmpty() || langs == null || langs.length() == 0;
+                for (int k = 0; !okLang && k < langs.length(); k++) okLang = langs.optString(k).toLowerCase().startsWith(lang);
+                if (okLang) out.put(it);
+            }
+            return out;
+        } catch (JSONException e) {
+            throw new Fail(0, "声音库返回的内容看不懂");
+        } finally {
+            h.disconnect();
+        }
+    }
+
+    /** 一个分类：把几个搜索词的结果合并 */
+    static JSONArray searchCat(Context c, int cat, int page) throws IOException {
+        String[] x = CATS[cat];
+        JSONArray out = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        for (String q : x[2].split("\\|")) {
+            JSONArray r = search(c, q, x[3], page);
+            for (int i = 0; i < r.length(); i++) {
+                JSONObject it = r.optJSONObject(i);
+                if (seen.add(it.optString("id"))) out.put(it);
+            }
+            if (out.length() >= 15) break;
+        }
+        return out;
+    }
+
+    /** 查一个声音的名字（粘贴 ID 时用） */
+    static String title(Context c, String id) throws IOException {
+        HttpURLConnection h = open("/model/" + id, key(c));
+        try {
+            int code = h.getResponseCode();
+            byte[] body = readAll(code < 400 ? h.getInputStream() : h.getErrorStream());
+            if (code == 404) throw new Fail(404, "找不到这个声音");
+            if (code != 200) throw new Fail(code, reason(code, detail(body), true));
+            return new JSONObject(new String(body, StandardCharsets.UTF_8)).optString("title", "新声音");
+        } catch (JSONException e) {
+            return "新声音";
+        } finally {
+            h.disconnect();
+        }
+    }
+
+    /** 加一个声音到列表，名字重复时加编号。返回最终名字。 */
+    static synchronized String add(Context c, String id, String title, String src, String cat) {
+        JSONArray a = voices(c);
+        for (int i = 0; i < a.length(); i++) if (id.equals(a.optJSONObject(i).optString("id"))) return a.optJSONObject(i).optString("title");
+        title = title == null ? "" : title.replaceAll("\\s+", " ").trim();
+        if (title.isEmpty()) title = "新声音";
+        if (title.length() > 16) title = title.substring(0, 16);
+        Set<String> names = new HashSet<>();
+        names.add("平静男声");
+        for (int i = 0; i < a.length(); i++) names.add(a.optJSONObject(i).optString("title"));
+        String name = title;
+        for (int n = 2; names.contains(name); n++) name = title + " " + n;
+        try {
+            a.put(new JSONObject().put("id", id).put("title", name).put("src", src == null ? "" : src).put("cat", cat == null ? "" : cat));
+        } catch (JSONException ignored) {
+        }
+        saveVoices(c, a);
+        return name;
+    }
+
+    static synchronized void remove(Context c, String id) {
+        JSONArray a = voices(c), out = new JSONArray();
+        for (int i = 0; i < a.length(); i++) if (!id.equals(a.optJSONObject(i).optString("id"))) out.put(a.optJSONObject(i));
+        saveVoices(c, out);
+        SharedPreferences.Editor e = prefs(c).edit();
+        if (id.equals(prefs(c).getString("cur", ""))) e.remove("cur");
+        if (id.equals(prefs(c).getString("dlg", ""))) e.remove("dlg");
+        e.apply();
+    }
+
+    /** 第一次用：每一类挑一个使用次数最多的声音 */
+    static synchronized int seed(Context c) throws IOException {
+        if (key(c).isEmpty() || prefs(c).getBoolean("seeded", false)) return 0;
+        JSONArray a = voices(c);
+        Set<String> have = new HashSet<>(), cats = new HashSet<>();
+        if (!voice(c).isEmpty()) have.add(voice(c));
+        for (int i = 0; i < a.length(); i++) {
+            have.add(a.optJSONObject(i).optString("id"));
+            cats.add(a.optJSONObject(i).optString("cat"));
+        }
+        int added = 0;
+        for (String[] x : CATS) {
+            if (cats.contains(x[0])) continue;
+            JSONObject pick = null;
+            for (String q : x[2].split("\\|")) {
+                JSONArray r = search(c, q, x[3], 1);
+                for (int i = 0; i < r.length() && pick == null; i++) {
+                    JSONObject it = r.optJSONObject(i);
+                    if (!have.contains(it.optString("id"))) pick = it;
+                }
+                if (pick != null) break;
+            }
+            if (pick == null) continue;
+            have.add(pick.optString("id"));
+            add(c, pick.optString("id"), x[0], pick.optString("title"), x[0]);
+            added++;
+        }
+        prefs(c).edit().putBoolean("seeded", true).apply();
+        return added;
     }
 
     private static void prune(File dir) {

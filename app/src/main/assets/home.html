@@ -27,6 +27,34 @@
   .book b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 650 }
   .book small { color: #989fad }
   .book .x { width: auto; margin: 0; padding: 6px 10px; background: none; color: #989fad; font-size: 20px }
+  .v { display: flex; align-items: center; gap: 8px; padding: 9px 10px; margin: 6px 0; border: 1px solid #2b303b; border-radius: 12px }
+  .v.on { border-color: #ff9b57; background: #2a2119 }
+  .v div { flex: 1; min-width: 0 }
+  .v b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .v small { color: #989fad; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .v button { width: auto; margin: 0; padding: 7px 11px; font-size: 14px; background: #222731; color: #f3f3f5; font-weight: 600 }
+  .v .x { background: none; color: #989fad; font-size: 20px; padding: 4px 8px }
+  .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; color: #b1b6c2 }
+  select { flex: 1; border: 1px solid #2b303b; background: #0e1117; color: #f3f3f5; border-radius: 10px; padding: 10px; font-size: 15px }
+  #lib { position: fixed; inset: 0; z-index: 10; background: #0e1117; overflow-y: auto; padding: 16px 14px 30px }
+  #lib .head { display: flex; align-items: center; gap: 10px }
+  #lib .head b { font-size: 20px }
+  #lib .head span { flex: 1; color: #989fad; font-size: 13px }
+  #lib .head button { width: auto; margin: 0; padding: 6px 14px; background: #222731; color: #f3f3f5; font-size: 20px }
+  #lib .cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 6px }
+  #lib .cats button { width: auto; margin: 0; padding: 7px 12px; border-radius: 18px; background: #222731; color: #f3f3f5; font-size: 14px; font-weight: 600 }
+  #lib .cats button.on { background: #ff9b57; color: #231908 }
+  #lib form { display: flex; gap: 8px }
+  #lib form input { margin: 0 }
+  #lib form button { width: auto; margin: 0; padding: 0 16px }
+  #lib .note { min-height: 1.4em; color: #ffa464; font-size: 13px; margin: 8px 0 }
+  .it { background: #191d25; border: 1px solid #2b303b; border-radius: 14px; padding: 10px 12px; margin: 8px 0 }
+  .it small { color: #989fad; margin-left: 6px }
+  .it p { margin: 4px 0 8px; font-size: 13px }
+  .it .btns { display: flex; gap: 8px }
+  .it .btns button { width: auto; margin: 0; padding: 8px 14px; font-size: 14px }
+  .it .btns .ghost { background: #222731; color: #f3f3f5 }
+  .it .done { background: #1f3a2a; color: #8ee0ac }
 </style>
 <main>
   <div class="brand">
@@ -35,9 +63,15 @@
   </div>
 
   <div class="card">
-    <h2>云端男声</h2>
+    <h2>朗读声音</h2>
     <p class="state" id="voice">正在检查…</p>
-    <button id="setup">设置云端男声</button>
+    <p class="small" id="voiceHint">全部用 Fish Audio 免费模型，不花钱。点一个声音设为朗读声音，▶ 可以先试听。</p>
+    <div id="voices"></div>
+    <label class="row" id="dlgRow" hidden>对话声音 <select id="dlg"></select></label>
+    <p class="small" id="dlgHint" hidden>小说里引号“”「」中的人物对话换成这个声音，旁白不变，像广播剧。</p>
+    <button id="openLib" hidden>声音库：挑选更多声音</button>
+    <button class="ghost" id="paste" hidden>粘贴声音 ID</button>
+    <button id="setup">设置云端声音</button>
   </div>
 
   <div class="card" id="lastCard" hidden>
@@ -66,22 +100,154 @@
   <div class="card">
     <h2>怎么用</h2>
     <ol>
-      <li>第一次先点「设置云端男声」，粘贴 Fish Audio 的 Key（在 fish.audio 的 API Keys 页面创建）。</li>
+      <li>第一次先点「设置云端声音」，粘贴 Fish Audio 的 Key（在 fish.audio 的 API Keys 页面创建）。全部用免费模型，不花钱。</li>
       <li>在网站里打开任意一章或一篇文章，底部会出现播放条，点 ▶。论文会跳过公式、图表和参考文献。</li>
       <li>正在读的段落会高亮，读完自动接下一章。可以锁屏或切到别的应用，通知栏里能暂停、切段。</li>
     </ol>
     <p class="small">在别的浏览器里看到小说，也可以点「分享」→「听页」直接打开。朗读的文字会发送到 Fish Audio 合成。</p>
   </div>
 </main>
+<div id="lib" hidden>
+  <div class="head"><b>声音库</b><span>Fish Audio 公共声音 · 免费模型</span><button id="libClose" aria-label="关闭">×</button></div>
+  <div class="cats" id="cats"></div>
+  <p class="small" id="catHint"></p>
+  <form id="libForm"><input id="libQ" type="search" placeholder="搜名字：温柔、旁白、搞笑、English…"><button>搜索</button></form>
+  <div class="note" id="libNote"></div>
+  <div id="libList"></div>
+  <button class="ghost" id="libMore" hidden>再看一页</button>
+</div>
 <script>
   const N = window.TyNative;
   const $ = id => document.getElementById(id);
+  let V = {};
+  let audio = null;
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function voiceCard() {
+    try { V = JSON.parse(N.voiceState()); } catch (e) { V = {}; }
+    const list = [];
+    if (V.cloned) list.push({ sel: 'calm', title: '平静男声', src: '你复刻的声音' });
+    for (const v of V.voices || []) list.push({ sel: v.id, title: v.title, src: v.src || '' });
+    $('voice').textContent = !V.hasKey ? '还没设置，先设置一次就能朗读' : V.ready ? '朗读：' + V.curName + (V.dlg ? ' · 对话：' + V.dlgName : '') : '先选一个朗读声音';
+    $('voices').replaceChildren(...list.map(v => {
+      const row = el('div', 'v' + (v.sel === V.cur ? ' on' : ''));
+      const info = el('div');
+      info.append(el('b', '', (v.sel === V.cur ? '✓ ' : '') + v.title), el('small', '', v.src));
+      info.onclick = () => { N.setVoice(v.sel); voiceCard(); };
+      const play = el('button', '', '▶');
+      play.onclick = () => preview(v.sel, play);
+      row.append(info, play);
+      if (v.sel !== 'calm') {
+        const x = el('button', 'x', '×');
+        x.onclick = () => { if (confirm('从列表删除「' + v.title + '」？')) N.libRemove(v.sel); };
+        row.append(x);
+      }
+      return row;
+    }));
+    const dlg = $('dlg');
+    dlg.replaceChildren(el('option', '', '不区分（对话也用朗读声音）'), ...list.map(v => { const o = el('option', '', v.title); o.value = v.sel; return o; }));
+    dlg.firstChild.value = '';
+    dlg.value = V.dlg || '';
+    const has = !!V.hasKey;
+    $('dlgRow').hidden = $('dlgHint').hidden = !has || list.length < 2;
+    $('openLib').hidden = $('paste').hidden = !has;
+    $('setup').textContent = has ? '设置（Key / 复刻平静男声）' : '设置云端声音';
+    $('setup').className = has ? 'ghost' : '';
+    if (has && !V.seeded && !window.seeding) { window.seeding = true; $('voice').textContent = '正在从声音库挑选声音（轻松幽默、论文讲解等）…'; N.seed(); }
+  }
+  function preview(sel, btn) {
+    if (audio) { audio.pause(); audio = null; }
+    if (btn) btn.textContent = '…';
+    window.previewBtn = btn;
+    N.libPreview(sel);
+  }
+  $('dlg').onchange = () => { N.setDialogue($('dlg').value); voiceCard(); };
+  $('paste').onclick = () => {
+    const t = prompt('粘贴 fish.audio 声音网址（如 fish.audio/m/xxxx）或 32 位 ID');
+    if (!t) return;
+    const name = prompt('起个名字（可不填）') || '';
+    $('voice').textContent = '正在添加…';
+    N.libPaste(t, name);
+  };
+  // ---- 声音库 ----
+  const L = { cat: 0, q: '', page: 1, items: [], label: '', busy: false };
+  function libNote(t) { $('libNote').textContent = t || ''; }
+  function cats() {
+    const list = V.cats || [];
+    $('cats').replaceChildren(...list.map((c, i) => { const b = el('button', i === L.cat && !L.q ? 'on' : '', c.label); b.onclick = () => { $('libQ').value = ''; libSearch({ cat: i, q: '', page: 1 }); }; return b; }));
+    $('catHint').textContent = L.q ? '' : ((list[L.cat] || {}).hint || '');
+  }
+  const inList = id => (V.voices || []).some(v => v.id === id);
+  const uses = n => n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + ' 万次使用' : n + ' 次使用';
+  function libRender() {
+    $('libList').replaceChildren(...L.items.map(it => {
+      const box = el('div', 'it');
+      const h = el('b', '', it.title);
+      box.append(h, el('small', '', uses(it.uses || 0) + ((it.langs || []).length ? ' · ' + it.langs.join('/') : '')), el('p', '', it.desc || ''));
+      const btns = el('div', 'btns');
+      const play = el('button', 'ghost', '▶ 试听');
+      play.onclick = () => { libNote('正在合成试听…（免费模型高峰期可能要等一会儿）'); preview(it.id, null); };
+      btns.append(play);
+      if (inList(it.id)) {
+        btns.append(el('button', 'done', '✓ 已添加'));
+        const use = el('button', 'ghost', '设为朗读声音');
+        use.onclick = () => { N.setVoice(it.id); voiceCard(); libNote('已设为朗读声音'); };
+        btns.append(use);
+      } else {
+        const add = el('button', '', '＋ 添加');
+        add.onclick = () => { add.disabled = true; libNote('正在添加…'); N.libAdd(it.id, L.q ? it.title : (L.label + '·' + it.title.slice(0, 8)), it.title); };
+        btns.append(add);
+      }
+      box.append(btns);
+      return box;
+    }));
+    if (!L.items.length) $('libList').append(el('p', 'small', '没有找到声音，换个词试试。'));
+    $('libMore').hidden = L.items.length < 10;
+  }
+  function libSearch(next, append) {
+    if (L.busy) return;
+    Object.assign(L, next);
+    L.busy = true;
+    cats();
+    libNote('正在打开声音库…');
+    if (!append) $('libList').replaceChildren();
+    N.libSearch(L.q ? -1 : L.cat, L.q, L.page);
+  }
+  $('openLib').onclick = () => { $('lib').hidden = false; document.body.style.overflow = 'hidden'; if (!L.items.length) libSearch({ page: 1 }); else { cats(); libRender(); } };
+  $('libClose').onclick = () => { if (audio) audio.pause(); $('lib').hidden = true; document.body.style.overflow = ''; voiceCard(); };
+  $('libForm').onsubmit = e => { e.preventDefault(); const q = $('libQ').value.trim(); if (q) { $('libQ').blur(); libSearch({ q, page: 1 }); } };
+  $('libMore').onclick = () => libSearch({ page: L.page + 1 }, true);
+  window.__tyLib = r => {
+    r = r || {};
+    if (r.state) V = r.state;
+    const open = !$('lib').hidden;
+    if (r.kind === 'list') {
+      L.busy = false;
+      const items = r.items || [];
+      L.items = r.page > 1 ? L.items.concat(items.filter(x => !L.items.some(y => y.id === x.id))) : items;
+      L.label = r.label || L.label;
+      libNote('');
+      libRender();
+    } else if (r.kind === 'preview') {
+      if (window.previewBtn) window.previewBtn.textContent = '▶';
+      audio = new Audio('data:audio/mpeg;base64,' + r.audio);
+      audio.play().then(() => libNote(open ? '正在试听' : ''), () => libNote('试听播放失败'));
+      audio.onended = () => libNote('');
+    } else if (r.kind === 'seeded') {
+      window.seeding = false;
+      if (r.count) alert('已从声音库加了 ' + r.count + ' 种声音：轻松幽默、论文讲解、新闻播音等。点一个就能切换，▶ 可以先试听。');
+    } else if (r.kind === 'error') {
+      L.busy = false; window.seeding = false;
+      if (window.previewBtn) window.previewBtn.textContent = '▶';
+      if (open) libNote(r.error); else alert(r.error);
+    } else if (r.note) {
+      if (open) { libNote(r.note); libRender(); } else if (r.kind === 'added') alert(r.note);
+    }
+    voiceCard();
+  };
   function refresh() {
     let s = {};
     try { s = JSON.parse(N.status()); } catch (e) {}
-    $('voice').textContent = s.ready ? '已就绪 · ' + (s.paid ? '付费稳定模型' : '免费模型') : '还没设置，先设置一次就能朗读';
-    $('setup').textContent = s.ready ? '更改设置' : '设置云端男声';
-    $('setup').className = s.ready ? 'ghost' : '';
+    voiceCard();
     if (s.lastUrl) {
       $('lastCard').hidden = false;
       $('lastTitle').textContent = (s.playing ? '正在朗读：' : '') + (s.lastTitle || s.lastUrl);

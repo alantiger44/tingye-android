@@ -639,7 +639,7 @@ public class PlayerService extends Service {
         String title = it == null ? "听页" : it.title;
         session.setMetadata(new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, "听页 · 云端男声")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "听页 · 云端声音")
                 .build());
         session.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
@@ -667,7 +667,7 @@ public class PlayerService extends Service {
         return new Notification.Builder(this, "play")
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle(it == null ? "听页" : it.title)
-                .setContentText(playing ? "正在朗读 · 云端男声" : "已暂停")
+                .setContentText(playing ? "正在朗读 · 云端声音" : "已暂停")
                 .setContentIntent(content)
                 .setOngoing(playing)
                 .setShowWhen(false)
