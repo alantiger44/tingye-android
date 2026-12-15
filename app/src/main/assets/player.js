@@ -33,10 +33,24 @@
   function lines(el) {
     const out = [];
     walk(el, out);
-    const all = out.join('').split('\n')
+    let raw = out.join('').split('\n')
       .map(s => s.replace(/\u2063+/g, m => /[\u4e00-\u9fff]/.test(s) ? '（公式）' : ' (formula) ').replace(/\(\s*(（公式）|\(formula\))\s*\)/g, '$1'))
-      .map(s => s.replace(/[ 　\t ]+/g, ' ').replace(/[​﻿]/g, '').trim())
-      .filter(s => s && !NAV.test(s.replace(/[\s|｜<>«»→←]/g, '')) && !(s.length < 80 && (JUNK.test(s) || NOTICE.test(s))) && !(s.length < 60 && /(https?:\/\/|www\.)\S+/i.test(s)) && /[\p{L}\p{N}]/u.test(s));
+      .map(s => s.replace(/[\u00a0\u3000\t ]+/g, ' ').replace(/[\u200b\ufeff]/g, '').trim())
+      .filter(Boolean);
+    // 章末的“温馨提示：加入书架…”以及它后面的内容都不读（出现在页面后半部分时）
+    const MARK = /[温溫]馨提示|[请請]?[记記]得(?:加入|收藏)[书書]架|避免下次找不到|[（(]?本章完[)）]?$/;
+    for (let i = 0; i < raw.length; i++) {
+      const at = raw[i].search(MARK);
+      if (at < 0 || i < raw.length * 0.5) continue;
+      const before = raw[i].slice(0, at).trim();
+      raw = raw.slice(0, i);
+      if (before.length > 10) raw.push(before);
+      break;
+    }
+    const all = raw
+      .filter(s => !NAV.test(s.replace(/[\s|｜<>«»→←]/g, '')) && !(s.length < 80 && (JUNK.test(s) || NOTICE.test(s))) && !(s.length < 60 && /(https?:\/\/|www\.)\S+/i.test(s)) && /[\p{L}\p{N}]/u.test(s))
+      // 网站的菜单行，比如“联系我们 | 设置 | 章节报错”
+      .filter(s => { const parts = s.split(/\s*[|｜]\s*/); return !(parts.length >= 2 && parts.every(x => x.length <= 8)); });
     // 论文读到参考文献就停
     const end = all.findIndex((s, i) => i > 2 && /^(?:[0-9IVX]+\.?\s*)?(references|bibliography|works cited|参考文献|參考文獻|引用文献)$/i.test(s.trim()));
     return end > 0 ? all.slice(0, end) : all;
@@ -163,7 +177,7 @@
       if (last && last.p === p) { cur += s; last.b = cur.length; }
       else { if (cur) cur += '\n'; spans.push({ p, a: cur.length, b: cur.length + s.length }); cur += s; }
     };
-    const all = (ch.title ? [[ch.title + '。', -1]] : []).concat(ch.ps.map((t, i) => [t, i]));
+    const all = ch.ps.map((t, i) => [t, i]);   // 标题不读，直接读正文
     for (const [raw, p] of all) {
       const text = clean(raw);
       if (!text || !/[\p{L}\p{N}]/u.test(text)) continue;
@@ -276,12 +290,13 @@
     for (const e of D.querySelectorAll('[data-ty-on]')) e.removeAttribute('data-ty-on');
     if (!el) return;
     el.setAttribute('data-ty-on', '');
-    if (D.visibilityState !== 'visible' || (!force && Date.now() - userAt < 6000)) return;
+    if (D.visibilityState !== 'visible' || (!force && Date.now() - userAt < 4000)) return;
     const bottom = Math.min(host.getBoundingClientRect().top, W.innerHeight) - 12;
     const r = el.getBoundingClientRect();
-    if (r.top >= bottom * 0.1 && r.bottom <= bottom) return;
+    // 正在读的段落一过屏幕约 4 成高度就往上挪，保持在上方三分之一附近
+    if (r.top >= bottom * 0.08 && r.top <= bottom * 0.38 && r.bottom <= bottom) return;
     autoAt = Date.now();
-    W.scrollTo({ top: W.scrollY + r.top - bottom * (r.height > bottom * 0.7 ? 0.08 : 0.22), behavior: 'smooth' });
+    W.scrollTo({ top: W.scrollY + r.top - bottom * (r.height > bottom * 0.6 ? 0.06 : 0.16), behavior: 'smooth' });
   }
   function mark(i) {
     const c = S.chunks[i];
