@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>听页</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #0e1117; color: #f3f3f5; font: 16px/1.6 system-ui, "Noto Sans CJK SC", sans-serif }
+  main { max-width: 640px; margin: 0 auto; padding: 22px 16px 40px }
+  .brand { display: flex; align-items: center; gap: 10px; margin: 4px 0 18px }
+  .brand svg { color: #ff9b57 }
+  h1 { font-size: 26px; margin: 0 }
+  .card { background: #191d25; border: 1px solid #2b303b; border-radius: 16px; padding: 14px 16px; margin: 12px 0 }
+  h2 { font-size: 16px; margin: 0 0 6px; color: #ffa464 }
+  p { margin: 6px 0; color: #b1b6c2 }
+  .state { color: #f3f3f5; font-weight: 600 }
+  button, .go { display: block; width: 100%; border: 0; border-radius: 12px; padding: 13px; margin-top: 10px; font: 700 16px/1.2 system-ui, sans-serif; background: #ff9b57; color: #231908; text-align: center; text-decoration: none }
+  button.ghost { background: #222731; color: #f3f3f5; font-weight: 600 }
+  input { width: 100%; border: 1px solid #2b303b; background: #0e1117; color: #f3f3f5; border-radius: 12px; padding: 12px; font-size: 15px; margin-top: 6px }
+  ol { margin: 6px 0; padding-left: 20px; color: #b1b6c2 }
+  li { margin: 4px 0 }
+  .small { font-size: 13px; color: #989fad }
+  [hidden] { display: none !important }
+</style>
+<main>
+  <div class="brand">
+    <svg width="40" height="34" viewBox="0 0 52 44" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="3.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15v19c9 0 16 3 22 6 7-4 14-6 22-6V15M10 8.5V27M18 6v22.5M26 16v17M34 6v22.5M42 8.5V27"/></g></svg>
+    <h1>听页</h1>
+  </div>
+
+  <div class="card">
+    <h2>云端男声</h2>
+    <p class="state" id="voice">正在检查…</p>
+    <button id="setup">设置云端男声</button>
+  </div>
+
+  <div class="card" id="lastCard" hidden>
+    <h2>继续收听</h2>
+    <p class="state" id="lastTitle"></p>
+    <button id="last">继续上次的章节</button>
+  </div>
+
+  <div class="card">
+    <h2>打开小说</h2>
+    <p>粘贴小说某一章的网址，或者先去网站里找书。</p>
+    <input id="url" type="url" inputmode="url" placeholder="https://www.novel543.com/…" autocomplete="off">
+    <button id="open">打开</button>
+    <button class="ghost" data-site="https://www.novel543.com/">稷下书院</button>
+    <button class="ghost" data-site="https://zh.wikisource.org/">维基文库</button>
+  </div>
+
+  <div class="card">
+    <h2>怎么用</h2>
+    <ol>
+      <li>第一次先点「设置云端男声」，粘贴 Fish Audio 的 Key（在 fish.audio 的 API Keys 页面创建）。</li>
+      <li>在网站里打开任意一章，底部会出现播放条，点 ▶。</li>
+      <li>正在读的段落会高亮，读完自动接下一章。可以锁屏或切到别的应用，通知栏里能暂停、切段。</li>
+    </ol>
+    <p class="small">在别的浏览器里看到小说，也可以点「分享」→「听页」直接打开。朗读的文字会发送到 Fish Audio 合成。</p>
+  </div>
+</main>
+<script>
+  const N = window.TyNative;
+  const $ = id => document.getElementById(id);
+  function refresh() {
+    let s = {};
+    try { s = JSON.parse(N.status()); } catch (e) {}
+    $('voice').textContent = s.ready ? '已就绪 · ' + (s.paid ? '付费稳定模型' : '免费模型') : '还没设置，先设置一次就能朗读';
+    $('setup').textContent = s.ready ? '更改设置' : '设置云端男声';
+    $('setup').className = s.ready ? 'ghost' : '';
+    if (s.lastUrl) {
+      $('lastCard').hidden = false;
+      $('lastTitle').textContent = (s.playing ? '正在朗读：' : '') + (s.lastTitle || s.lastUrl);
+      $('last').onclick = () => N.open(s.lastUrl);
+    }
+  }
+  window.__tyEvt = e => { if (e && (e.t === 'setup' || e.t === 'state' || e.t === 'item')) refresh(); };
+  window.__tySync = refresh;
+  $('setup').onclick = () => N.setup();
+  $('open').onclick = () => {
+    let u = $('url').value.trim();
+    if (!u) return;
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    N.open(u);
+  };
+  $('url').addEventListener('keydown', e => { if (e.key === 'Enter') $('open').click(); });
+  document.querySelectorAll('[data-site]').forEach(b => b.onclick = () => N.open(b.dataset.site));
+  refresh();
+</script>
+</html>

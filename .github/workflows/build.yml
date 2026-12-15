@@ -1,0 +1,46 @@
+name: 打包 APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build
+        run: gradle --no-daemon --stacktrace assembleRelease
+
+      - name: Rename
+        run: cp app/build/outputs/apk/release/app-release.apk tingye.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tingye-apk
+          path: tingye.apk
+
+      - name: Publish download link
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: 听页 安卓版 1.0.${{ github.run_number }}
+          body: |
+            下载 tingye.apk，在安卓手机上打开安装（需要允许“安装未知来源应用”）。
+            固定下载地址（永远是最新版）：https://github.com/${{ github.repository }}/releases/latest/download/tingye.apk
+          files: tingye.apk
+          make_latest: true
