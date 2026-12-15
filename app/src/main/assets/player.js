@@ -91,6 +91,19 @@
     let t = (h ? h.textContent : '') || (d.title || '').split(/[_|\-–—]/)[0];
     return t.replace(/\s+/g, ' ').replace(/[（(]\s*\d+\s*\/\s*\d+\s*[）)]\s*$/, '').trim().slice(0, 80);
   }
+  // 标题去掉空格和标点后比较（正文开头常常把标题再写一遍，标点、空格会略有不同）
+  const tkey = s => String(s || '').replace(/[\s\p{P}\p{S}]/gu, '');
+  // text 以标题开头时，返回去掉标题后剩下的正文（可能为空）；不是以标题开头返回 null
+  function afterTitle(text, title) {
+    const k = [...tkey(title)];
+    if (k.length < 2 || !tkey(text).startsWith(k.join(''))) return null;
+    const chars = [...text];
+    let i = 0, n = 0;
+    for (; i < chars.length && n < k.length; i++) if (tkey(chars[i])) n++;
+    let rest = chars.slice(i).join('').replace(/^[\s、，,：:。.．!！\-—–_|｜·•]+/, '');
+    if (/^[（(]?\s*\d+\s*\/\s*\d+\s*[)）]?\s*$/.test(rest) || !/[\p{L}\p{N}]/u.test(rest)) rest = '';
+    return rest;
+  }
   const subBase = u => u.replace(/(_\d+)_\d+\.html$/, '$1.html');
   const subNum = u => Number((u.match(/_\d+_(\d+)\.html$/) || [0, 1])[1]);
   function nav(d, url) {
@@ -141,7 +154,8 @@
     }
     const flat = s => s.replace(/\s/g, '');
     ps = ps.filter((p, i) => !i || flat(p) !== flat(ps[i - 1]));
-    while (ps.length && title && flat(ps[0]).startsWith(flat(title)) && flat(ps[0]).length <= flat(title).length + 8) ps.shift();
+    // 只有标题、没有正文的开头段落去掉；标题后面接着正文的段落保留
+    while (ps.length && afterTitle(ps[0], title) === '') ps.shift();
     if (!ps.length) throw Error('这一页没有找到正文');
     return { url, title, ps, next: chap };
   }
@@ -178,7 +192,13 @@
       if (last && last.p === p) { cur += s; last.b = cur.length; }
       else { if (cur) cur += '\n'; spans.push({ p, a: cur.length, b: cur.length + s.length }); cur += s; }
     };
-    const all = ch.ps.map((t, i) => [t, i]);   // 标题不读，直接读正文
+    // 标题读一遍；正文开头如果把标题又写了一遍，只跳过重复的标题，后面的正文照读
+    const all = ch.ps.map((t, i) => [t, i]);
+    for (let i = 0; i < Math.min(2, all.length); i++) {
+      const rest = afterTitle(all[i][0], ch.title);
+      if (rest !== null) { all[i][0] = rest; break; }
+    }
+    if (ch.title && /[\p{L}\p{N}]/u.test(ch.title)) all.unshift([ch.title, -1]);
     for (const [raw, p] of all) {
       const text = clean(raw);
       if (!text || !/[\p{L}\p{N}]/u.test(text)) continue;
