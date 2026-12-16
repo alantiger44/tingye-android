@@ -153,7 +153,8 @@
       chap = n.chap || chap;
     }
     const flat = s => s.replace(/\s/g, '');
-    ps = ps.filter((p, i) => !i || flat(p) !== flat(ps[i - 1]));
+    // 分页时相邻两页重复的那一段去掉；短句（比如两个人都说“嗯。”）是正文，不去
+    ps = ps.filter((p, i) => !i || flat(p).length < 16 || flat(p) !== flat(ps[i - 1]));
     // 只有标题、没有正文的开头段落去掉；标题后面接着正文的段落保留
     while (ps.length && afterTitle(ps[0], title) === '') ps.shift();
     if (!ps.length) throw Error('这一页没有找到正文');

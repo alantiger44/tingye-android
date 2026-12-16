@@ -306,7 +306,49 @@ final class Tts {
         else out.add(new String[]{voice, t});
     }
 
-    private static volatile boolean noMulti = false;
+    /**
+     * 云端模型会把 [ ]、( )、&lt;…&gt; 里的字当成语气指令，不读出来。
+     * 送去合成前把这些括号换成逗号停顿（规则和 iPhone 版一样）。
+     */
+    static String sayable(String t) {
+        String s = t.replaceAll("[\\[\\]{}<>()]", ", ").replaceAll("[［］【】〔〕〖〗｛｝＜＞（）]", "，");
+        s = s.replaceAll("[ \\t]+,", ",").replaceAll("([，,])(?:[ \\t]*[，,])+", "$1").replaceAll(", {2,}", ", ");
+        s = s.replaceAll("([、。！!？?；;：:…“‘「『\\n])[ \\t]*[，,][ \\t]*", "$1");
+        s = s.replaceAll("[ \\t]*[，,][ \\t]*([、。.！!？?；;：:…”’」』\\n])", "$1");
+        return s.replaceAll("^[\\s，,]+|[\\s，,]+$", "");
+    }
+
+    /** 要合成的片段：旁白和对话各一段。以前一次请求放两个声音，云端有时会漏读短的旁白（比如“他说：”）。 */
+    static List<String[]> parts(String text, String narr, String dlg) {
+        List<String[]> out = new ArrayList<>();
+        for (String[] p : turns(text, narr, dlg)) {
+            String s = sayable(p[1]);
+            if (letters(s) == 0) continue;
+            String[] last = out.isEmpty() ? null : out.get(out.size() - 1);
+            if (last != null && last[0].equals(p[0])) last[1] += s;
+            else out.add(new String[]{p[0], s});
+        }
+        return out;
+    }
+
+    /** 只留 MP3 音频帧：去掉开头的 ID3 标签和 Xing/Info 帧，多段才能直接拼成一条。 */
+    static byte[] mp3Body(byte[] b) {
+        int i = 0;
+        if (b.length > 10 && b[0] == 'I' && b[1] == 'D' && b[2] == '3') {
+            i = 10 + ((b[6] & 127) << 21 | (b[7] & 127) << 14 | (b[8] & 127) << 7 | (b[9] & 127)) + ((b[5] & 16) != 0 ? 10 : 0);
+        }
+        while (i + 4 <= b.length && !((b[i] & 255) == 255 && (b[i + 1] & 0xe0) == 0xe0)) i++;
+        if (i + 4 > b.length) return new byte[0];
+        int ver = (b[i + 1] >> 3) & 3, bri = (b[i + 2] >> 4) & 15, sri = (b[i + 2] >> 2) & 3, pad = (b[i + 2] >> 1) & 1;
+        int[] sr = ver == 3 ? new int[]{44100, 48000, 32000} : ver == 2 ? new int[]{22050, 24000, 16000} : ver == 0 ? new int[]{11025, 12000, 8000} : null;
+        int[] br = ver == 3 ? new int[]{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320} : new int[]{0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160};
+        if (sr != null && bri > 0 && bri < 15 && sri < 3) {
+            int n = (ver == 3 ? 144 : 72) * br[bri] * 1000 / sr[sri] + pad;
+            String head = new String(b, i, Math.min(64, Math.min(n, b.length - i)), StandardCharsets.ISO_8859_1);
+            if (head.contains("Xing") || head.contains("Info") || head.contains("VBRI")) i += n;
+        }
+        return i >= b.length ? new byte[0] : java.util.Arrays.copyOfRange(b, i, b.length);
+    }
 
     /** 合成一段文字（当前朗读声音 + 对话声音），结果缓存在本机。 */
     static File synth(Context c, String text) throws IOException {
@@ -319,31 +361,23 @@ final class Tts {
         if (narr.isEmpty()) throw new Fail(0, "请先在首页选择朗读声音");
         File dir = new File(c.getCacheDir(), "tts");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法写入缓存");
-        List<String[]> parts = turns(text, narr, dlg);
-        Object refs = narr;
-        String body = text;
-        boolean multi = false;
-        if (parts.size() == 1) refs = parts.get(0)[0];
-        else if (!noMulti) {
-            StringBuilder sb = new StringBuilder();
-            for (String[] p : parts) sb.append("<|speaker:").append(p[0].equals(dlg) ? 1 : 0).append("|>").append(p[1]);
-            body = sb.toString();
-            refs = new JSONArray().put(narr).put(dlg);
-            multi = true;
-        }
-        File f = new File(dir, hash(refs + "\u0001" + model + "\u0001" + body) + ".mp3");
+        List<String[]> parts = parts(text, narr, dlg);
+        if (parts.isEmpty()) throw new Fail(0, "这段没有可以读的文字");
+        // v54：缓存名换了，旧版本可能漏字的缓存不再使用
+        StringBuilder id = new StringBuilder("v54\u0001").append(model);
+        for (String[] p : parts) id.append('\u0001').append(p[0]).append('\u0002').append(p[1]);
+        File f = new File(dir, hash(id.toString()) + ".mp3");
         if (f.length() > 400) {
             f.setLastModified(System.currentTimeMillis());
             return f;
         }
         byte[] audio;
-        try {
-            audio = speak(key, model, refs, body);
-        } catch (Fail e) {
-            if (!multi || (e.code != 400 && e.code != 422)) throw e;
-            // 免费模型不接受一次两个声音时，改用旁白一个声音
-            noMulti = true;
-            return synth(c, text, narr, dlg);
+        if (parts.size() == 1) audio = speak(key, model, parts.get(0)[0], parts.get(0)[1]);
+        else {
+            java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+            for (String[] p : parts) all.write(mp3Body(speak(key, model, p[0], p[1])));
+            audio = all.toByteArray();
+            if (audio.length < 400) throw new Fail(200, "云端没有返回有效音频");
         }
         File tmp = new File(dir, f.getName() + ".part");
         FileOutputStream out = new FileOutputStream(tmp);
