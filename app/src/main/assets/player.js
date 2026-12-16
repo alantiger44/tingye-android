@@ -487,7 +487,7 @@
       '.sw{flex:none;width:44px;height:26px;border-radius:13px;background:#3a3f4b;position:relative;transition:background .2s}.sw:after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:10px;background:#fff;transition:left .2s}.sw.on{background:#ff9b57}.sw.on:after{left:21px}' +
       '.tip{color:#989fad;font-size:13px;margin:10px 2px 0}.row{display:flex;align-items:center;gap:10px;padding:10px 14px}.row+.row{border-top:1px solid #2d323d}.row span{flex:1}.row small{color:#989fad}' +
       '.row select{padding:7px 8px;max-width:58%;background:#2d323d}.row .del,.row .x2{background:none;color:#989fad;font-size:15px;padding:4px 6px}.add{margin-top:10px;width:100%;padding:11px}' +
-      '.gym{position:absolute;inset:0;background:#0d0f14;display:none;flex-direction:column;padding:calc(14px + env(safe-area-inset-top)) 14px calc(18px + env(safe-area-inset-bottom));user-select:none;-webkit-user-select:none}' +
+      '.gym{position:absolute;inset:0;background:#0d0f14;display:none;flex-direction:column;padding:calc(14px + env(safe-area-inset-top)) 14px calc(18px + env(safe-area-inset-bottom));user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}[data-g="lock"]{touch-action:none}' +
       '.gt{display:flex;justify-content:space-between;gap:10px}.gt button{padding:12px 18px;font-size:17px}' +
       '.gti{text-align:center;font-size:20px;font-weight:650;margin:22px 8px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gin{text-align:center;color:#989fad;font-size:16px}' +
       '.gm{flex:1;display:flex;gap:12px;align-items:stretch;margin:20px 0}.gm button{flex:1;font-size:44px;border-radius:22px}.gm .gp{flex:1.5;background:#ff9b57;color:#231908;font-size:64px}' +
@@ -508,7 +508,7 @@
     // 菜单行：{m, title, sub, on(开关时给 true/false)}
     function items() {
       if (api.items) return api.items();
-      const r = api.roles(), d = api.dict(), out = [{ m: 'gym', title: '健身模式', sub: '大按钮，防误触' }];
+      const r = api.roles(), d = api.dict(), out = [{ m: 'gym', title: api.gymName || '健身模式', sub: '大按钮，防误触' }];
       out.push({ m: 'roles', title: '角色声音', sub: !r.ok ? '暂时不能用' : r.on ? '开' : '关' });
       out.push({ m: 'dict', title: '发音词典', sub: d.length ? d.length + ' 个词' : '' });
       if (api.offline) out.push({ m: 'off', title: '离线下载', sub: api.offline.label(), id: 'off' });
@@ -531,7 +531,10 @@
         else {
           h += '<div class="list"><button class="it" data-m="rtog"><span>按人物换声音</span>' + sw(r.on) + '</button></div>';
           if (r.on) {
-            const opts = id => r.voices.map(v => '<option value="' + esc(v.id) + '"' + (v.id === id ? ' selected' : '') + '>' + esc(v.title) + '</option>').join('');
+            // 同一个声音只列一次；标出哪个是旁白、哪个是对白声音
+            const seen = new Set(), list = r.voices.filter(v => !seen.has(v.id) && seen.add(v.id));
+            const tag = v => v.id === r.dlg ? ' · 对白' : v.id === r.narr ? ' · 旁白' : '';
+            const opts = id => list.map(v => '<option value="' + esc(v.id) + '"' + (v.id === id ? ' selected' : '') + '>' + esc(v.title + tag(v)) + '</option>').join('');
             h += r.people.length ? '<div class="list">' + r.people.map(x => '<div class="row"><span>' + esc(x.name) + '</span><select data-n="' + esc(x.name) + '">' + opts(x.voice) + '</select></div>').join('') + '</div>'
               : '<div class="tip">读到有对话的地方后，人物会出现在这里。</div>';
           }
@@ -580,7 +583,7 @@
     });
 
     // ---------- 健身模式 ----------
-    let locked = false, wl = null, holdT = 0, unlockedAt = 0;
+    let locked = false, wl = null, holdT = 0, swallow = false, hx = 0, hy = 0;
     const want = () => { try { if (navigator.wakeLock && gym.style.display !== 'none') navigator.wakeLock.request('screen').then(l => { wl = l; }, () => {}); } catch {} };
     const release = () => { try { if (wl) wl.release(); } catch {} wl = null; };
     D.addEventListener('visibilitychange', () => { if (D.visibilityState === 'visible') want(); });
@@ -600,8 +603,8 @@
       $('.gh').textContent = v ? '按住「长按解锁」1 秒解锁' : '';
     }
     function gymTap(g) {
-      // 长按解锁后松手还会触发一次点按，不能马上又锁上
-      if (g === 'lock') { if (!locked && Date.now() - unlockedAt > 900) setLock(true); return; }
+      // 长按解锁的这一下，松手时还会产生一次点按：吃掉它，不能马上又锁上（按多久都一样）
+      if (g === 'lock') { if (swallow) { swallow = false; return; } if (!locked) setLock(true); return; }
       if (locked) return;
       if (g === 'exit') return close();
       if (g === 'play') api.toggle();
@@ -610,11 +613,17 @@
       setTimeout(update, 50);
     }
     const lockBtn = $('[data-g="lock"]');
-    const holdStart = () => { if (locked) { clearTimeout(holdT); holdT = setTimeout(() => { setLock(false); unlockedAt = Date.now(); }, 1000); } };
+    // 用 pointer 事件：手指和鼠标一次按下只算一次（touch 和模拟出来的 mouse 不会各算一遍）
+    const holdStart = e => {
+      swallow = false; hx = e.clientX; hy = e.clientY;
+      clearTimeout(holdT);
+      if (locked) holdT = setTimeout(() => { setLock(false); swallow = true; }, 1000);
+    };
     const holdEnd = () => clearTimeout(holdT);
-    lockBtn.addEventListener('touchstart', holdStart, { passive: true });
-    lockBtn.addEventListener('mousedown', holdStart);
-    for (const e of ['touchend', 'touchcancel', 'mouseup', 'mouseleave']) lockBtn.addEventListener(e, holdEnd);
+    lockBtn.addEventListener('pointerdown', holdStart);
+    // 手指滑走就不算长按
+    lockBtn.addEventListener('pointermove', e => { if (Math.abs(e.clientX - hx) > 24 || Math.abs(e.clientY - hy) > 24) holdEnd(); });
+    for (const e of ['pointerup', 'pointercancel', 'pointerleave']) lockBtn.addEventListener(e, holdEnd);
     let sx = 0, sy = 0;
     gym.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
     gym.addEventListener('touchend', e => {
@@ -945,7 +954,7 @@
         e => status('下一章没读到：' + (e.message || e)));
     }
   });
-  // ---------- “⋯”：健身模式、角色声音、发音词典、离线下载 ----------
+  // ---------- “⋯”：锁屏模式（大按钮、防误触）、角色声音、发音词典、离线下载 ----------
   const offState = () => { try { return JSON.parse(call('offlineState') || '{}'); } catch { return {}; } };
   function bookName() {
     if (S.ch && S.ch.book) return S.ch.book;
@@ -1001,9 +1010,10 @@
     const people = Object.keys(cnt).filter(n => cnt[n] > 0).sort((a, b) => cnt[b] - cnt[a]).slice(0, 30)
       .map(n => ({ name: n, count: cnt[n], voice: roleVoice(R, n) }));
     if (R.dirty) saveRoles();
-    return { ok: true, on: R.on, people, voices: R.voices };
+    return { ok: true, on: R.on, people, voices: R.voices, narr: R.narr, dlg: R.dlg };
   }
   more = makeMore({
+    gymName: '锁屏模式',   // 安卓版叫「锁屏模式」
     toggle,
     skip,
     info: () => {
