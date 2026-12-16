@@ -555,14 +555,18 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         @JavascriptInterface
         public void setVoice(String sel) {
             if (!onAssetPage() || sel == null || Tts.ref(MainActivity.this, sel).isEmpty()) return;
+            boolean changed = !sel.equals(Tts.cur(MainActivity.this));
             Tts.prefs(MainActivity.this).edit().putString("cur", sel).apply();
+            if (changed) PlayerService.voiceChangedIfRunning();
         }
 
         @JavascriptInterface
         public void setDialogue(String sel) {
             if (!onAssetPage() || sel == null) return;
             if (!sel.isEmpty() && Tts.ref(MainActivity.this, sel).isEmpty()) return;
+            boolean changed = !sel.equals(Tts.dlg(MainActivity.this));
             Tts.prefs(MainActivity.this).edit().putString("dlg", sel).apply();
+            if (changed) PlayerService.voiceChangedIfRunning();
         }
 
         @JavascriptInterface

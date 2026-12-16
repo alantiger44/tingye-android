@@ -362,15 +362,32 @@ final class Tts {
         return render(c, parts);
     }
 
+    /** 声音或词典改过的次数：改之前开始合成的音频不再使用。 */
+    static volatile int ver = 0;
+
+    static void bump() {
+        ver++;
+    }
+
     /** 网页已经分好的片段 [{voice, text}]（角色声音、发音词典都在网页里处理过）。 */
     static File synthParts(Context c, String json) throws IOException {
+        return synthParts(c, json, "", "", cur(c), dlg(c));
+    }
+
+    /**
+     * pn / pd：网页分片段时用的旁白、对白声音；toN / toD：现在要用的声音。
+     * 换了旁白或对白声音后，已经排好队的片段也改用新声音（角色各自的声音不变）。
+     */
+    static File synthParts(Context c, String json, String pn, String pd, String toN, String toD) throws IOException {
         List<String[]> parts = new ArrayList<>();
         try {
             JSONArray a = new JSONArray(json);
-            String narr = ref(c, cur(c));
+            String narr = ref(c, toN);
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.getJSONObject(i);
                 String v = o.optString("voice", ""), t = sayable(o.optString("text", ""));
+                if (!pn.isEmpty() && v.equals(pn)) v = toN;
+                else if (!pd.isEmpty() && v.equals(pd)) v = toD.isEmpty() ? toN : toD;
                 String r = isId(v) ? v : !v.isEmpty() ? ref(c, v) : "";
                 if (r.isEmpty()) r = narr;
                 if (letters(t) == 0) continue;
@@ -452,6 +469,7 @@ final class Tts {
                 ok.put(new JSONArray().put(w).put(r));
             }
             prefs(c).edit().putString("dict", ok.toString()).apply();
+            bump();
         } catch (JSONException ignored) {
         }
     }
@@ -477,11 +495,16 @@ final class Tts {
         return new File(new File(c.getFilesDir(), "offline"), book.replaceAll("[^0-9a-f]", ""));
     }
 
-    /** 这一段有没有离线音频（只认本机书籍 tingye-book:书ID/章）。 */
+    /** 离线文件名跟着旁白、对白声音走：换了声音就不会再放旧声音的离线音频。 */
+    private static String offName(String narrRef, String dlgRef, String text) {
+        return hash("off551\u0001" + narrRef + "\u0001" + dlgRef + "\u0001" + text) + ".mp3";
+    }
+
+    /** 这一段有没有用现在的声音准备好的离线音频（只认本机书籍 tingye-book:书ID/章）。 */
     static File offline(Context c, String url, String text) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("^tingye-book:([0-9a-f]+)/").matcher(url == null ? "" : url);
         if (!m.find()) return null;
-        File f = new File(offDir(c, m.group(1)), hash(text) + ".mp3");
+        File f = new File(offDir(c, m.group(1)), offName(ref(c, cur(c)), ref(c, dlg(c)), text));
         return f.length() > 400 ? f : null;
     }
 
@@ -532,12 +555,15 @@ final class Tts {
                 if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("手机空间不足");
                 JSONArray items = o.getJSONArray("items");
                 offTotal = items.length();
+                // 开始下载时的声音：下载过程中换声音也不会混在一起
+                String toN = cur(app), toD = dlg(app), pn = o.optString("n"), pd = o.optString("d");
+                String nRef = ref(app, toN), dRef = ref(app, toD);
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject it = items.getJSONObject(i);
-                    File f = new File(dir, hash(it.optString("t")) + ".mp3");
+                    File f = new File(dir, offName(nRef, dRef, it.optString("t").trim()));
                     if (f.length() <= 400) {
                         JSONArray p = it.optJSONArray("p");
-                        File got = p != null ? synthParts(app, p.toString()) : synth(app, it.optString("t"));
+                        File got = p != null ? synthParts(app, p.toString(), pn, pd, toN, toD) : synth(app, it.optString("t"), nRef, dRef);
                         copy(got, f);
                     }
                     offDone = i + 1;

@@ -57,6 +57,8 @@ public class PlayerService extends Service {
     static final class Item {
         final String id, text, title, url;
         volatile String parts;   // 网页分好的片段（角色声音），没有时用 text
+        volatile String narr = "", dlg = "";   // 网页分片段时用的旁白、对白声音
+        volatile int ver;   // 片段换过的次数：换之前开始合成的音频作废
         volatile Audio.Pcm pcm;
         volatile String error;
         volatile boolean loading;
@@ -332,6 +334,8 @@ public class PlayerService extends Service {
                 Item it = new Item(o.optString("id"), text, o.optString("title"), o.optString("url"));
                 JSONArray p = o.optJSONArray("p");
                 if (p != null && p.length() > 0) it.parts = p.toString();
+                it.narr = o.optString("n");
+                it.dlg = o.optString("d");
                 out.add(it);
             }
         } catch (JSONException ignored) {
@@ -341,22 +345,57 @@ public class PlayerService extends Service {
 
     /** 角色声音或发音词典改了：还没合成的段落换成新的片段。 */
     void update(String json) {
+        boolean restart = false;
         try {
             JSONArray a = new JSONArray(json);
+            long lastWritten = -1;
+            synchronized (marks) {
+                for (long[] x : marks) lastWritten = Math.max(lastWritten, x[0]);
+            }
             synchronized (queue) {
                 for (int i = 0; i < a.length(); i++) {
                     JSONObject o = a.getJSONObject(i);
                     JSONArray p = o.optJSONArray("p");
-                    for (Item it : queue) {
-                        if (!it.id.equals(o.optString("id")) || it.pcm != null || it.loading) continue;
+                    for (int k = 0; k < queue.size(); k++) {
+                        Item it = queue.get(k);
+                        if (!it.id.equals(o.optString("id")) || k < cur) continue;
                         it.parts = p != null && p.length() > 0 ? p.toString() : null;
+                        it.narr = o.optString("n", it.narr);
+                        it.dlg = o.optString("d", it.dlg);
+                        it.ver++;
+                        it.pcm = null;
                         it.error = null;
+                        if (k <= lastWritten) restart = true;   // 已经写进音轨的旧声音也要换掉
                     }
                 }
             }
         } catch (JSONException ignored) {
         }
-        wakeWriter();
+        if (restart) main.post(() -> {
+            if (size() > 0) startFrom(Math.max(0, Math.min(cur, size() - 1)));
+        });
+        else wakeWriter();
+    }
+
+    /** 首页换了旁白或对白声音：从当前这段起用新声音重新读，不再播放旧声音。 */
+    void voiceChanged() {
+        Tts.bump();
+        synchronized (queue) {
+            for (int k = Math.max(0, cur); k < queue.size(); k++) {
+                Item it = queue.get(k);
+                it.ver++;
+                it.pcm = null;
+                it.error = null;
+            }
+        }
+        if (size() > 0 && cur >= 0 && cur < size()) startFrom(cur);
+    }
+
+    static void voiceChangedIfRunning() {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            PlayerService p = inst;
+            if (p != null) p.voiceChanged();
+        });
     }
 
     private int size() {
@@ -557,10 +596,12 @@ public class PlayerService extends Service {
                 try {
                     int at = indexOf(it);
                     if (at < 0 || at + 1 < cur || at > cur + AHEAD + 2) return;
+                    final int v0 = it.ver, g0 = Tts.ver;
                     File f = Tts.offline(this, it.url, it.text);
                     String p = it.parts;
-                    if (f == null) f = p != null ? Tts.synthParts(this, p) : Tts.synth(this, it.text);
-                    it.pcm = Audio.decode(f);
+                    if (f == null) f = p != null ? Tts.synthParts(this, p, it.narr, it.dlg, Tts.cur(this), Tts.dlg(this)) : Tts.synth(this, it.text);
+                    Audio.Pcm pcm = Audio.decode(f);
+                    if (v0 == it.ver && g0 == Tts.ver) it.pcm = pcm;   // 合成期间换了声音：这段作废，重新合成
                 } catch (Exception e) {
                     it.error = Tts.message(e);
                 } finally {
