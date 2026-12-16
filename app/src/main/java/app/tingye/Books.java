@@ -70,6 +70,11 @@ final class Books {
 
     /** PDF 页面整理好的章节：{title, chapters:[{name, text}]}。 */
     static String importJson(Context c, String json) throws IOException {
+        return importJson(c, json, "pdf");
+    }
+
+    /** 整理好的章节 {title, chapters:[{name, text}]}（PDF、离线下载的网页小说）。 */
+    static String importJson(Context c, String json, String seed) throws IOException {
         try {
             JSONObject o = new JSONObject(json);
             JSONArray a = o.getJSONArray("chapters");
@@ -78,7 +83,7 @@ final class Books {
                 JSONObject ch = a.getJSONObject(i);
                 chapters.add(new Chapter(ch.optString("name", "第" + (i + 1) + "部分"), ch.optString("text", "")));
             }
-            return save(c, o.optString("title", "PDF 文档"), chapters, "pdf");
+            return save(c, o.optString("title", "PDF 文档"), chapters, seed);
         } catch (JSONException e) {
             throw new IOException("PDF 整理结果看不懂");
         }
@@ -157,6 +162,7 @@ final class Books {
             if (o != null && !id.equals(o.optString("id"))) next.put(o);
         }
         Tts.prefs(c).edit().putString("shelf", next.toString()).apply();
+        Tts.removeOffline(c, id);
         File dir = new File(root(c), id.replaceAll("[^0-9a-f]", ""));
         File[] all = dir.listFiles();
         if (all != null) for (File f : all) //noinspection ResultOfMethodCallIgnored

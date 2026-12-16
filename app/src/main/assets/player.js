@@ -220,9 +220,432 @@
       }
     }
     push();
+    // 角色声音：认人名，给每段标上引号里是谁在说话
+    const paras = all.map(([raw, p]) => [clean(raw), p]).filter(x => x[0]);
+    const names = learnNames(paras.filter(x => x[1] >= 0).map(x => x[0]), knownNames(ch));
+    ch.names = names;
+    ch.scan = markWho(paras, out, names);
     return out;
   }
 
+  // ---------- 共用：对话拆分、发音词典、角色识别（Safari 书签、安卓、iPhone App 都用这一份） ----------
+  const OPEN = '“「『', CLOSE = '”」』';
+  const letters = t => String(t || '').replace(/[^\p{L}\p{N}]/gu, '').length;
+
+  // 旁白和引号里的对话分开。who[k] 是本段第 k 个前引号的说话人，lead 是本段开头还在引号里时的说话人；
+  // pick(说话人) 返回声音。没有 who 时，对话都用 dlg。
+  function turns(text, narr, dlg, who, pick, lead) {
+    if ((!dlg || dlg === narr) && !who) return [{ voice: narr, text }];
+    // 这一段如果先遇到后引号，说明是从上一段没说完的对话中间开始的
+    let inQ = false;
+    for (const c of text) { if (OPEN.includes(c)) break; if (CLOSE.includes(c)) { inQ = true; break; } }
+    const out = [];
+    let cur = '', before = '', k = -1, spk = lead;
+    const flush = q => {
+      const t = cur;
+      cur = '';
+      if (!t.trim()) return;
+      const last = out[out.length - 1];
+      if (!letters(t)) { if (last) last.text += t; else cur = t; return; }
+      // 引号里是一个词（比如 所谓的“修炼”）时还是旁白读；是一句话、或者前面是冒号时用对话声音
+      const said = letters(t) >= 6 || /[。！？!?…，,、～~—]/.test(t.slice(1)) || !before || /[：:，,。！？!?]/.test(before);
+      const voice = q && said ? (who ? pick(spk) : dlg) : narr;
+      if (last && last.voice === voice) last.text += t;
+      else out.push({ voice, text: t });
+    };
+    for (const c of text) {
+      if (OPEN.includes(c)) {
+        before = (cur || (out.length ? out[out.length - 1].text : '')).trim().slice(-1);
+        flush(inQ);
+        // 引号里又套引号时，说话人不变
+        if (!inQ && who) spk = who[k + 1];
+        k++;
+        inQ = true; cur += c; continue;
+      }
+      if (CLOSE.includes(c)) { cur += c; flush(inQ); inQ = false; continue; }
+      cur += c;
+    }
+    flush(inQ);
+    return out.length ? out : [{ voice: narr, text }];
+  }
+
+  // 云端模型会把 [ ]、( )、<…> 里的字当成语气指令，不读出来；送去合成前把这些括号换成逗号停顿。
+  // （不用后行断言，旧版 iOS 的 Safari 不支持）
+  function sayable(t) {
+    return String(t || '')
+      .replace(/[[\]{}<>()]/g, ', ').replace(/[［］【】〔〕〖〗｛｝＜＞（）]/g, '，')
+      .replace(/[ \t]+,/g, ',').replace(/([，,])(?:[ \t]*[，,])+/g, '$1').replace(/, {2,}/g, ', ')
+      .replace(/([、。！!？?；;：:…“‘「『\n])[ \t]*[，,][ \t]*/g, '$1')
+      .replace(/[ \t]*[，,][ \t]*([、。.！!？?；;：:…”’」』\n])/g, '$1')
+      .replace(/^[\s，,]+|[\s，,]+$/g, '');
+  }
+
+  // ---------- 发音词典：合成前把容易读错的词换成同音字（只影响声音，页面上的字不变） ----------
+  const DICT0 = [['单于', '蝉于'], ['單于', '蟬于'], ['尉迟', '玉迟'], ['尉遲', '玉遲'], ['万俟', '莫其'], ['萬俟', '莫其'], ['澹台', '谈台'], ['澹臺', '談臺'], ['酆都', '丰都']];
+  function dictList(...lists) {
+    const m = new Map();
+    for (const l of lists) for (const e of l || []) if (e && e[0] && e[1] !== undefined) m.set(String(e[0]), String(e[1]));
+    return [...m].filter(e => e[0] !== e[1]).sort((a, b) => b[0].length - a[0].length);
+  }
+  function applyDict(t, list) {
+    if (!list || !list.length) return t;
+    // 一次扫过去，长词优先，换上去的字不会再被换
+    let out = '';
+    for (let i = 0; i < t.length;) {
+      const e = list.find(x => t.startsWith(x[0], i));
+      if (e) { out += e[1]; i += e[0].length; } else out += t[i++];
+    }
+    return out;
+  }
+
+  // ---------- 角色识别（规则版） ----------
+  // 人名：小句开头反复出现的 2–4 个字；说话人：对话前面或紧跟在后面的人名（或“他/她”）。
+  const R_SPLIT = /[，。！？；：、“”「」『』‘’（）()…—\s,.!?;:]+/;
+  const R_SAY = /[说說道问問答喊叫吼嚷骂罵笑叹歎嘆哼喝]|嘀咕|开口|開口|回答|解释|解釋|补充|補充|提醒|低语|低語|喃喃|嘟囔|呵斥|传音|傳音|出声|出聲|接话|接話|插嘴|附和|点头|點頭|摇头|搖頭/;
+  const R_BAD = /[的了着著过過是在就都也还還又很不没沒这這那哪们們我你他她它么麼什怎吗嗎呢吧啊呀把被让讓给給从從向往对對为為而且但如若虽雖然因所此其之已经經要会會能得地个個些每各几幾两兩众眾说說问問看听聽]/;
+  const R_START = /^[一二三四五六七八九十百千几幾每各此某只便却卻才已正又再也都就还還但而可不没沒很太最更好刚剛突忽顿頓立马馬似仿显顯当當于於随隨接然所因虽雖如若要会會能该該应應竟居终終总總先后後被把让讓给給对對向往从從在和与與同跟及以将將整全周四原果难難毕畢至甚何况況否今明昨现現外里裡远遠旁身眼心脸臉手头頭声聲空气氣时時片半良许許]/;
+  const R_END = /[说說道问問答笑看听聽点點摇搖走站坐转轉回低轻輕冷沉皱皺叹嘆想心眼脸臉手头頭身也都就又还還便却卻才已正把被让讓给給向往对對在从從与與和一微缓緩慢猛急忽突顿頓]$/;
+  const R_STOP = new Set('众人 眾人 大家 两人 兩人 二人 三人 对方 對方 自己 有人 那人 此人 这人 這人 其他 其中 所有 然后 然後 随后 隨後 接着 接著 于是 於是 只见 只見 只是 不过 不過 此时 此時 这时 這時 那时 那時 当时 當時 现在 現在 突然 忽然 顿时 頓時 立刻 马上 馬上 似乎 好像 仿佛 彷彿 显然 顯然 当然 當然 一边 一邊 一旁 身后 身後 眼前 心中 心里 心裡 脸上 臉上 声音 聲音 时间 時間 片刻 半晌 良久 许久 許久 全场 全場 四周 周围 周圍 原来 原來 果然 竟然 居然 难道 難道 终于 終於 刚才 剛才 之前 之后 之後 后来 後來 少顷 少頃 下一刻 下一秒 片刻后 片刻後 时候 時候 东西 東西 地方 事情 问题 問題 系统 系統 声音 聲音'.split(' '));
+  const nameOk = k => !R_STOP.has(k) && !R_BAD.test(k) && !R_START.test(k) && !R_END.test(k);
+  // known：这本书以前认出的人名（跨章节记住）
+  function learnNames(ps, known) {
+    const cnt = new Map(), say = new Map(), good = new Set(known || []);
+    for (const p of ps) for (const cl of p.split(R_SPLIT)) {
+      const m = /^[一-鿿]{2,}/.exec(cl);
+      if (!m) continue;
+      // 带“说/问”的小句，或者有对话的段落里，出现两次就算
+      const s = m[0], verb = R_SAY.test(cl) || /[“「『]/.test(p);
+      for (let n = 2; n <= Math.min(4, s.length); n++) {
+        const k = s.slice(0, n);
+        if (!nameOk(k) && !good.has(k)) continue;
+        cnt.set(k, (cnt.get(k) || 0) + 1);
+        if (verb) say.set(k, (say.get(k) || 0) + 1);
+      }
+    }
+    const cand = [...new Set([...cnt.keys()].filter(k => cnt.get(k) >= 3 || (cnt.get(k) >= 2 && say.get(k))).concat([...good]))];
+    const out = [];
+    for (const k of cand.sort((a, b) => a.length - b.length)) {
+      const c = cnt.get(k) || 0;
+      // “李天”后面几乎总跟“阳”时，名字是“李天阳”
+      if (!good.has(k) && cand.some(x => x.length === k.length + 1 && x.startsWith(k) && (cnt.get(x) || 0) >= 0.6 * c)) continue;
+      // 更短的名字已经认出来了（“夜林”），这个只是“名字+别的字”
+      if (!good.has(k) && out.some(x => k.startsWith(x))) continue;
+      out.push(k);
+    }
+    return out;
+  }
+  const FEMALE = /[雪婷娜丽麗琳娟芳燕霞玲萍梅兰蘭莉莹瑩颖穎媛嫣婉瑶瑤妍雯菲倩晴欣怡悦悅蓉薇璐露茹静靜淑惠秀娥姝姬嫦妮婕姗姍珊琪曼黛凤鳳玥彤涵萱馨蕾洁潔姐妹娘妃后桃杏莲蓮荷菊翠珠环環钗釵鸾鸞丹妙柔蝶甜依伊灵靈儿兒嫂婶嬸姨]$/;
+  // ps：本章段落（已整理过的文字）。返回每段里每个前引号的说话人：人名、'?m'/'?f'（只知道是他/她）或 ''（不知道）
+  function roleScan(ps, names) {
+    const byLen = [...names].sort((a, b) => b.length - a.length);
+    // 一段文字里最先出现的人名或“他/她”
+    const first = s => {
+      let best = '', at = 1e9;
+      for (const n of byLen) { const i = s.indexOf(n); if (i >= 0 && i < at) { at = i; best = n; } }
+      const j = s.search(/[他她]/);
+      if (j >= 0 && j < at) return s[j] === '她' ? '?f' : '?m';
+      return best;
+    };
+    const spk = [], votes = new Map(), count = new Map();
+    let prev1 = '', prev2 = '';
+    for (const p of ps) {
+      const qs = [];
+      for (let k = 0; k < p.length; k++) {
+        if (OPEN.includes(p[k])) qs.push({ a: k, b: -1, inner: qs.length > 0 && qs[qs.length - 1].b < 0 });
+        else if (CLOSE.includes(p[k])) { for (let j = qs.length - 1; j >= 0; j--) if (qs[j].b < 0) { qs[j].b = k; break; } }
+      }
+      for (const q of qs) if (q.b < 0) q.b = p.length;
+      const res = [];
+      let last = '', prevEnd = 0, main = '';
+      const outside = p.replace(/[“「『][^”」』]*[”」』]?/g, '');
+      const pure = qs.length > 0 && letters(outside) === 0;
+      for (let j = 0; j < qs.length; j++) {
+        const q = qs[j];
+        if (q.inner) { res.push(last); continue; }
+        const inside = p.slice(q.a + 1, q.b);
+        let pre = p.slice(prevEnd, q.a);
+        const cut = Math.max(pre.search(/[。！？!?…；;\n][^。！？!?…；;\n]*$/), -1);
+        if (cut >= 0) pre = pre.slice(cut + 1);
+        const said = letters(inside) >= 6 || /[。！？!?…，,、～~—]/.test(inside) || !pre.trim() || /[：:，,。！？!?]\s*$/.test(pre);
+        if (!said) { res.push(''); prevEnd = q.b + 1; continue; }
+        let post = p.slice(q.b + 1);
+        const stop = post.search(/[。！？!?…；;“「『\n]/);
+        if (stop >= 0) post = post.slice(0, stop);
+        let who = letters(pre) ? first(pre) : '';
+        if (!who && letters(post)) who = first(post);
+        if (!who && last) who = last;
+        if (!who && pure && prev1 && prev2 && prev1[0] !== '?' && prev2[0] !== '?' && prev1 !== prev2) who = prev2;
+        if (who && who[0] !== '?') {
+          count.set(who, (count.get(who) || 0) + 1);
+          const ctx = (pre + post).replace(who, '');
+          const v = votes.get(who) || [0, 0];
+          // 只看小句开头的“他/她”（“看着他”里的“他”不算）
+          const f = /(^|[，,。！？；：:])\s*她/.test(ctx), m = /(^|[，,。！？；：:])\s*他/.test(ctx);
+          if (f && !m) v[1]++; else if (m && !f) v[0]++;
+          votes.set(who, v);
+        }
+        res.push(who);
+        last = who;
+        if (!main) main = who;
+        prevEnd = q.b + 1;
+      }
+      if (!qs.length) { prev1 = prev2 = ''; } else if (main) { prev2 = prev1; prev1 = main; }
+      spk.push(res);
+    }
+    const gender = {};
+    for (const [n] of count) { const v = votes.get(n) || [0, 0]; gender[n] = v[1] > v[0] ? 'f' : v[0] > v[1] ? 'm' : FEMALE.test(n) ? 'f' : 'm'; }
+    return { spk, gender, count };
+  }
+
+  // 这本书以前认出的人名；各平台在启动时换成自己的读取方法
+  let knownNames = () => [];
+
+  // ---------- 说话人 → 声音 ----------
+  // R = { on, map:{人名:声音ID}, gender:{人名:'m'|'f'}, voices:[{id,title}], narr, dlg }
+  const vSex = t => /英文|English/i.test(t) ? 'x' : /女|少女|御姐|萝莉|蘿莉|姐|妹|娘|妈|媽|阿姨|奶奶|婆/.test(t) ? 'f' : /男|少年|大叔|老人|爷|爺|叔|哥|弟|爸|父|老者|青年/.test(t) ? 'm' : 'n';
+  function rolePool(R, sex) {
+    const vs = (R.voices || []).filter(v => v.id && v.id !== R.narr);
+    const g = vs.filter(v => vSex(v.title || '') === sex);
+    return g.length ? g : vs.filter(v => vSex(v.title || '') === 'n');
+  }
+  function roleVoice(R, who) {
+    const dflt = R.dlg || R.narr;
+    if (!who) return dflt;
+    if (who === '?m') return dflt;
+    if (who === '?f') { const f = rolePool(R, 'f'); return f.length ? f[0].id : dflt; }
+    const have = R.map[who];
+    if (have && (have === R.narr || have === R.dlg || (R.voices || []).some(v => v.id === have))) return have;
+    // 新人物：按性别挑用得最少的声音，记下来
+    const pool = rolePool(R, (R.gender && R.gender[who]) || 'm');
+    if (!pool.length) return dflt;
+    const used = new Map();
+    for (const k in R.map) used.set(R.map[k], (used.get(R.map[k]) || 0) + 1);
+    let best = pool[0];
+    for (const v of pool) if ((used.get(v.id) || 0) < (used.get(best.id) || 0)) best = v;
+    R.map[who] = best.id;
+    R.dirty = true;
+    return best.id;
+  }
+  // 一段要读的文字 → 要合成的片段 [{voice, text}]（已套发音词典、去掉会被当成指令的括号）
+  // opt = { narr, dlg, dict, R, who, lead }
+  function speakParts(text, opt) {
+    const dlg = opt.dlg && opt.dlg !== opt.narr ? opt.dlg : '';
+    const useRoles = opt.R && opt.R.on && opt.who;
+    const t = useRoles ? turns(text, opt.narr, dlg, opt.who, w => roleVoice(opt.R, w), opt.lead) : dlg ? turns(text, opt.narr, dlg) : [{ voice: opt.narr, text }];
+    const out = [];
+    for (const x of t) {
+      const s = sayable(applyDict(x.text, opt.dict));
+      if (!letters(s)) continue;
+      const last = out[out.length - 1];
+      if (last && last.voice === x.voice) last.text += s;
+      else out.push({ voice: x.voice, text: s });
+    }
+    return out;
+  }
+  // 给一章的分段标上每个前引号的说话人：c.who（数组）、c.lead（开头还在引号里时的说话人）
+  // paras：plan 里用的段落 [文字, 段号]；chunks：plan 的输出（spans 里记着每段文字的位置）
+  function markWho(paras, chunks, names) {
+    const texts = paras.filter(x => x[1] >= 0).map(x => x[0]);
+    const scan = roleScan(texts, names);
+    const byP = new Map();
+    paras.filter(x => x[1] >= 0).forEach((x, i) => byP.set(x[1], scan.spk[i]));
+    const used = new Map(), depth = new Map();
+    for (const c of chunks) {
+      c.who = []; c.lead = '';
+      c.spans.forEach((sp, j) => {
+        const list = byP.get(sp.p) || [];
+        const s = c.t.slice(sp.a, sp.b);
+        const n0 = used.get(sp.p) || 0;
+        if (j === 0 && (depth.get(sp.p) || 0) > 0 && n0 > 0) c.lead = list[n0 - 1] || '';
+        let n = n0, d = depth.get(sp.p) || 0;
+        for (const ch of s) {
+          if (OPEN.includes(ch)) { c.who.push(list[n] === undefined ? '' : list[n]); n++; d++; }
+          else if (CLOSE.includes(ch)) d = Math.max(0, d - 1);
+        }
+        used.set(sp.p, n); depth.set(sp.p, d);
+      });
+    }
+    return scan;
+  }
+  // ---------- “⋯”菜单：健身模式、角色声音、发音词典（平时收着，不占地方） ----------
+  // api: toggle() skip(n) info()→{title,pos,left,playing} roles()→{ok,on,people,voices,why}
+  //      setRolesOn(b) setRole(name,id) dict()→[[词,读成]] setDict(list) box()→正文容器
+  //      offline（可选）：{label(), start()}
+  function makeMore(api) {
+    const host = D.createElement('div');
+    host.className = 'tingye-host';
+    host.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;display:none';
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<style>' +
+      ':host{font:15px/1.45 -apple-system,system-ui,sans-serif;color:#f3f3f5}*{box-sizing:border-box}' +
+      'button,select{font:inherit;color:inherit;background:#222731;border:0;border-radius:11px;-webkit-tap-highlight-color:transparent}button:active{opacity:.6}' +
+      '.bg{position:absolute;inset:0;background:rgba(0,0,0,.45)}' +
+      '.sh{position:absolute;left:0;right:0;bottom:0;max-height:78vh;overflow:auto;background:#191d25;border-radius:18px 18px 0 0;padding:14px 16px calc(18px + env(safe-area-inset-bottom));border-top:1px solid #2b303b}' +
+      '.hd{display:flex;align-items:center;gap:8px;margin-bottom:8px}.hd b{flex:1;font-size:17px}.hd button{background:none;color:#989fad;font-size:22px;padding:0 6px}' +
+      '.it{display:flex;align-items:center;width:100%;text-align:left;padding:13px 14px;margin-top:8px;gap:10px}.it span{flex:1}.it small{color:#989fad}' +
+      '.tip{color:#989fad;font-size:13px;margin:10px 2px 0}.row{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px solid #262b35}.row span{flex:1}.row small{color:#989fad}' +
+      '.row select{padding:7px 8px;max-width:58%}.row .del{background:none;color:#989fad;font-size:20px;padding:0 6px}.on{background:#ff9b57;color:#231908;font-weight:700}.add{margin-top:12px;width:100%;padding:11px}' +
+      '.gym{position:absolute;inset:0;background:#0d0f14;display:none;flex-direction:column;padding:calc(14px + env(safe-area-inset-top)) 14px calc(18px + env(safe-area-inset-bottom));user-select:none;-webkit-user-select:none}' +
+      '.gt{display:flex;justify-content:space-between;gap:10px}.gt button{padding:12px 18px;font-size:17px}' +
+      '.gti{text-align:center;font-size:20px;font-weight:650;margin:22px 8px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gin{text-align:center;color:#989fad;font-size:16px}' +
+      '.gm{flex:1;display:flex;gap:12px;align-items:stretch;margin:20px 0}.gm button{flex:1;font-size:44px;border-radius:22px}.gm .gp{flex:1.5;background:#ff9b57;color:#231908;font-size:64px}' +
+      '.gh{text-align:center;color:#989fad;font-size:15px;min-height:22px}.locked .gm button,.locked [data-g="exit"]{opacity:.25}.locked [data-g="lock"]{background:#ff9b57;color:#231908}' +
+      '</style><div class="bg"></div><div class="sh"></div>' +
+      '<div class="gym"><div class="gt"><button data-g="exit">退出</button><button data-g="lock">锁定</button></div>' +
+      '<div class="gti"></div><div class="gin"></div>' +
+      '<div class="gm"><button data-g="back" aria-label="上一段">«</button><button class="gp" data-g="play">▶</button><button data-g="fwd" aria-label="下一段">»</button></div>' +
+      '<div class="gh">左右滑动也能换段</div></div>';
+    const $ = s => root.querySelector(s);
+    const sh = $('.sh'), bg = $('.bg'), gym = $('.gym');
+    const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+    let page = '';
+    // 放到最后，盖在播放条上面
+    const front = () => { if (!host.isConnected || host.nextSibling) D.body.appendChild(host); host.style.display = ''; };
+    function show(p) {
+      page = p;
+      front();
+      gym.style.display = 'none';
+      bg.style.display = sh.style.display = '';
+      const back = p === 'menu' ? '' : '<button data-m="menu" aria-label="返回">‹</button>';
+      if (p === 'menu') {
+        const r = api.roles(), d = api.dict();
+        sh.innerHTML = '<div class="hd"><b>更多</b><button data-m="close" aria-label="关闭">×</button></div>' +
+          '<button class="it" data-m="gym"><span>健身模式<br><small>大按钮、防误触，屏幕常亮</small></span>›</button>' +
+          '<button class="it" data-m="roles"><span>角色声音<br><small>' + (!r.ok ? '这个版本还不能用' : r.on ? '开 · 已认出 ' + r.people.length + ' 个人物' : '关') + '</small></span>›</button>' +
+          '<button class="it" data-m="dict"><span>发音词典<br><small>' + (d.length ? d.length + ' 个词 · ' : '') + '在正文里选中字就能改读音</small></span>›</button>' +
+          (api.offline ? '<button class="it" data-m="off"><span>离线下载<br><small>' + esc(api.offline.label()) + '</small></span>›</button>' : '');
+      } else if (p === 'roles') {
+        const r = api.roles();
+        let h = '<div class="hd">' + back + '<b>角色声音</b><button data-m="close" aria-label="关闭">×</button></div>';
+        if (!r.ok) h += '<div class="tip">' + esc(r.why) + '</div>';
+        else {
+          h += '<button class="it ' + (r.on ? 'on' : '') + '" data-m="rtog"><span>按人物换声音</span>' + (r.on ? '开' : '关') + '</button>';
+          if (r.on) {
+            const opts = id => r.voices.map(v => '<option value="' + esc(v.id) + '"' + (v.id === id ? ' selected' : '') + '>' + esc(v.title) + '</option>').join('');
+            h += r.people.length ? r.people.map(x => '<div class="row"><span>' + esc(x.name) + ' <small>' + x.count + ' 句</small></span><select data-n="' + esc(x.name) + '">' + opts(x.voice) + '</select></div>').join('')
+              : '<div class="tip">还没认出人物。读几段有对话的正文后再来看。</div>';
+            h += '<div class="tip">认得出“某某说：”这种写了名字的对话；没写名字的用对话声音。新人物会按性别自动挑声音，在这里可以改，每本书单独记住。</div>';
+          }
+        }
+        sh.innerHTML = h;
+      } else if (p === 'dict') {
+        const d = api.dict();
+        sh.innerHTML = '<div class="hd">' + back + '<b>发音词典</b><button data-m="close" aria-label="关闭">×</button></div>' +
+          (d.length ? d.map(([a, b], i) => '<div class="row"><span>' + esc(a) + ' → ' + esc(b) + '</span><button class="del" data-del="' + i + '" aria-label="删除">×</button></div>').join('') : '<div class="tip">还没有自己加的词。</div>') +
+          '<button class="add" data-m="dadd">＋ 添加</button>' +
+          '<div class="tip">在正文里选中读错的字，点上方的「改读音」也能加。读音用同音字写，比如“单于”写成“蝉于”。只改声音，页面上的字不变。已内置：单于、尉迟、万俟、澹台、酆都。</div>';
+      }
+    }
+    function close() { host.style.display = 'none'; page = ''; release(); }
+    function ask(word) {
+      const d = api.dict();
+      const old = (d.find(e => e[0] === word) || [])[1] || '';
+      const v = prompt('「' + word + '」要读成什么？\n用读音相同的字写，比如“单于”写成“蝉于”。清空就删除。', old);
+      if (v === null) return;
+      const rest = d.filter(e => e[0] !== word);
+      if (v.trim()) rest.push([word, v.trim()]);
+      api.setDict(rest);
+      if (page === 'dict' || page === 'menu') show(page);
+    }
+    root.addEventListener('click', ev => {
+      const b = ev.target.closest('button');
+      if (!b) { if (ev.target === bg) close(); return; }
+      const m = b.dataset.m, g = b.dataset.g;
+      if (m === 'close') return close();
+      if (m === 'menu' || m === 'roles' || m === 'dict') return show(m);
+      if (m === 'gym') return openGym();
+      if (m === 'rtog') { api.setRolesOn(!api.roles().on); return show('roles'); }
+      if (m === 'dadd') { const w = (prompt('哪个词读错了？') || '').trim(); if (w) ask(w); return; }
+      if (m === 'off') { close(); api.offline.start(); return; }
+      if (b.dataset.del !== undefined) { const d = api.dict(); d.splice(+b.dataset.del, 1); api.setDict(d); return show('dict'); }
+      if (g) return gymTap(g);
+    });
+    root.addEventListener('change', ev => {
+      const s = ev.target.closest('select');
+      if (s && s.dataset.n) api.setRole(s.dataset.n, s.value);
+    });
+
+    // ---------- 健身模式 ----------
+    let locked = false, wl = null, holdT = 0;
+    const want = () => { try { if (navigator.wakeLock && gym.style.display !== 'none') navigator.wakeLock.request('screen').then(l => { wl = l; }, () => {}); } catch {} };
+    const release = () => { try { if (wl) wl.release(); } catch {} wl = null; };
+    D.addEventListener('visibilitychange', () => { if (D.visibilityState === 'visible') want(); });
+    function openGym() {
+      page = 'gym';
+      front();
+      bg.style.display = sh.style.display = 'none';
+      gym.style.display = 'flex';
+      setLock(false);
+      want();
+      update();
+    }
+    function setLock(v) {
+      locked = v;
+      gym.classList.toggle('locked', v);
+      $('[data-g="lock"]').textContent = v ? '长按解锁' : '锁定';
+      $('.gh').textContent = v ? '已锁定：按住「长按解锁」1 秒' : '左右滑动也能换段';
+    }
+    function gymTap(g) {
+      if (g === 'lock') { if (!locked) setLock(true); return; }
+      if (locked) return;
+      if (g === 'exit') return close();
+      if (g === 'play') api.toggle();
+      if (g === 'back') api.skip(-1);
+      if (g === 'fwd') api.skip(1);
+      setTimeout(update, 50);
+    }
+    const lockBtn = $('[data-g="lock"]');
+    const holdStart = () => { if (locked) { clearTimeout(holdT); holdT = setTimeout(() => setLock(false), 1000); } };
+    const holdEnd = () => clearTimeout(holdT);
+    lockBtn.addEventListener('touchstart', holdStart, { passive: true });
+    lockBtn.addEventListener('mousedown', holdStart);
+    for (const e of ['touchend', 'touchcancel', 'mouseup', 'mouseleave']) lockBtn.addEventListener(e, holdEnd);
+    let sx = 0, sy = 0;
+    gym.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+    gym.addEventListener('touchend', e => {
+      if (locked) return;
+      const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+      if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { api.skip(dx < 0 ? 1 : -1); setTimeout(update, 50); }
+    }, { passive: true });
+    function update() {
+      if (page !== 'gym') return;
+      const s = api.info();
+      $('.gti').textContent = s.title || '';
+      $('.gin').textContent = (s.pos || '') + (s.left ? ' · 本章约剩 ' + s.left + ' 分钟' : '');
+      $('.gp').textContent = s.playing ? '❚❚' : '▶';
+    }
+
+    // ---------- 选中正文里的字 → 改读音 ----------
+    const chipHost = D.createElement('div');
+    chipHost.className = 'tingye-host';
+    chipHost.style.cssText = 'position:fixed;left:50%;top:calc(10px + env(safe-area-inset-top));transform:translateX(-50%);z-index:2147483647;display:none';
+    const chip = D.createElement('button');
+    chip.style.cssText = 'font:600 15px -apple-system,system-ui,sans-serif;background:#ff9b57;color:#231908;border:0;border-radius:20px;padding:10px 16px;box-shadow:0 6px 20px rgba(0,0,0,.35)';
+    chipHost.appendChild(chip);
+    let word = '', hideT = 0;
+    D.addEventListener('selectionchange', () => {
+      const sel = W.getSelection && W.getSelection();
+      const t = sel ? String(sel).replace(/\s+/g, '').trim() : '';
+      const box = api.box();
+      const inBox = sel && sel.anchorNode && box && box.contains(sel.anchorNode);
+      if (t && t.length <= 8 && /[一-鿿]/.test(t) && inBox) {
+        clearTimeout(hideT);
+        word = t;
+        chip.textContent = '改读音：' + t;
+        if (!chipHost.isConnected) D.body.appendChild(chipHost);
+        chipHost.style.display = '';
+      } else if (chipHost.style.display !== 'none') {
+        clearTimeout(hideT);
+        hideT = setTimeout(() => { chipHost.style.display = 'none'; }, 2500);
+      }
+    });
+    chip.addEventListener('click', () => {
+      chipHost.style.display = 'none';
+      if (word) ask(word);
+    });
+
+    return { open: () => show('menu'), update, refresh: () => { if (page && page !== 'gym') show(page); }, remove: () => { release(); host.remove(); chipHost.remove(); } };
+  }
   // ---------- 安卓 App：朗读交给原生前台服务，这里负责整理正文、排队和跟读 ----------
   const N = W.TyNative, TOKEN = '__TY_TOKEN__';
   const call = (m, ...a) => { try { return N[m](TOKEN, ...a); } catch { return null; } };
@@ -244,10 +667,42 @@
   }
   const S = { ch: null, chunks: [], box: null, i: 0, queue: [], q: 0, ids: new Map(), playing: false, mine: false, sent: 0, rate: 1 };
   const idOf = it => it.ch.url + '#' + it.i;
-  const pack = (a, b) => S.queue.slice(a, b).map(it => ({ id: idOf(it), t: it.t, title: it.ch.title, url: it.ch.url }));
+
+  // ---------- 角色声音、发音词典（声音列表和词典存在 App 里，人物表按书存在本机） ----------
+  const BOOK = LOCAL ? 'book:' + location.hash.slice(1).split('/')[0] : location.host + location.pathname.replace(/\/[^/]*$/, '');
+  const RV = (() => { try { return JSON.parse(call('roleVoices') || '{}'); } catch { return {}; } })();
+  const R = Object.assign({ on: true, map: {} }, store('roles:' + BOOK) || {}, { gender: {}, voices: RV.voices || [], narr: RV.narr || '', dlg: RV.dlg || '' });
+  const saveRoles = () => { store('roles:' + BOOK, { on: R.on, map: R.map }); R.dirty = false; };
+  const userDict = () => { try { return JSON.parse(call('dict') || '[]'); } catch { return []; } };
+  let DICT = dictList(DICT0, userDict());
+  knownNames = () => (store('names:' + BOOK) || []);
+  function learned(ch) {
+    if (!ch.names) return;
+    Object.assign(R.gender, ch.scan ? ch.scan.gender : {});
+    const old = store('names:' + BOOK) || [];
+    const all = [...new Set(old.concat(ch.names))].slice(-300);
+    if (all.length !== old.length) store('names:' + BOOK, all);
+    const cnt = store('cnt:' + BOOK) || {};
+    if (ch.scan) for (const [n, c] of ch.scan.count) cnt[n] = (cnt[n] || 0) + c;
+    store('cnt:' + BOOK, cnt);
+  }
+  const partsFor = (ch, c) => speakParts(c.t, { narr: R.narr, dlg: R.dlg, dict: DICT, R: R.voices.length ? R : null, who: c.who, lead: c.lead });
+  function partsOf(it) {
+    if (!it.parts) { it.parts = partsFor(it.ch, it.ch.plan[it.i]); if (R.dirty) saveRoles(); }
+    return it.parts;
+  }
+  const pack = (a, b) => S.queue.slice(a, b).map(it => ({ id: idOf(it), t: it.t, title: it.ch.title, url: it.ch.url, p: partsOf(it) }));
+  // 设置改了：已经交给 App 的段落换成新的片段（正在读的那段不变）
+  function resynth() {
+    DICT = dictList(DICT0, userDict());
+    const from = S.q + (S.playing ? 1 : 0);
+    for (let k = from; k < S.queue.length; k++) S.queue[k].parts = null;
+    if (S.sent > from) call('update', JSON.stringify(pack(from, S.sent)));
+  }
 
   function addChapter(ch) {
     ch.plan = ch.plan || plan(ch);
+    learned(ch);
     ch.q0 = S.queue.length;
     ch.plan.forEach((c, i) => { const it = { ch, i, t: c.t }; S.ids.set(idOf(it), S.queue.length); S.queue.push(it); });
     return ch;
@@ -410,6 +865,7 @@
   }
 
   // ---------- 界面 ----------
+  let more = null;
   const css = D.createElement('style');
   css.textContent = '[data-ty]{transition:background-color .35s ease}[data-ty-on]{background:rgba(255,155,87,.16)!important;border-radius:6px;box-shadow:-6px 0 0 rgba(255,155,87,.75),0 0 0 4px rgba(255,155,87,.16)}';
   D.head.appendChild(css);
@@ -425,8 +881,8 @@
     'button:active{opacity:.6}.x{background:none;color:#989fad;font-size:20px;padding:0 4px;min-width:32px}' +
     '.row{display:flex;gap:7px;margin-top:9px}.row button{flex:1}.pl{flex:1.4!important;background:#ff9b57;color:#231908;font-weight:700}' +
     '.st{color:#ffa464;font-size:13px;margin-top:6px}.st:empty{display:none}.lk{color:#989fad;font-size:12px;margin-top:5px}' +
-    '.su{display:none;margin-top:8px;width:100%;color:#231908;background:#ff9b57;font-weight:700}.bar{height:3px;background:#2b303b;border-radius:2px;margin-top:9px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#ff9b57}' +
-    '</style><div class="p"><div class="top"><button class="x" data-a="home" aria-label="首页">⌂</button><span class="t"></span><span class="n"></span><button class="x" data-a="hide" aria-label="收起">×</button></div>' +
+    '.mo{background:none;color:#989fad;font-size:20px;padding:0 6px;min-width:34px;letter-spacing:1px}.su{display:none;margin-top:8px;width:100%;color:#231908;background:#ff9b57;font-weight:700}.bar{height:3px;background:#2b303b;border-radius:2px;margin-top:9px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#ff9b57}' +
+    '</style><div class="p"><div class="top"><button class="x" data-a="home" aria-label="首页">⌂</button><span class="t"></span><span class="n"></span><button class="mo" data-a="more" aria-label="更多">⋯</button><button class="x" data-a="hide" aria-label="收起">×</button></div>' +
     '<div class="bar"><i></i></div><div class="st" role="status"></div><div class="lk"></div>' +
     '<div class="row"><button data-a="back" aria-label="上一段">«</button><button class="pl" data-a="play">▶ 播放</button><button data-a="fwd" aria-label="下一段">»</button><button data-a="next">下一章</button><button data-a="rate"></button></div>' +
     '<button class="su" data-a="setup">设置云端声音</button></div>';
@@ -440,6 +896,7 @@
     $('.bar i').style.width = S.chunks.length ? (100 * (S.i + 1) / S.chunks.length) + '%' : '0';
     $('[data-a="next"]').disabled = !(S.ch && S.ch.next);
     lk.textContent = S.playing ? '可以锁屏或切到别的应用，会继续朗读' : '';
+    if (more) more.update();
   }
   root.addEventListener('click', ev => {
     const b = ev.target.closest('button');
@@ -449,6 +906,7 @@
     if (a === 'hide') { host.style.display = 'none'; pill.style.display = 'block'; return; }
     if (a === 'setup') return N.setup();
     if (a === 'play') return toggle();
+    if (a === 'more') return more.open();
     if (a === 'back') return skip(-1);
     if (a === 'fwd') return skip(1);
     if (a === 'rate') {
@@ -464,6 +922,81 @@
         e => status('下一章没读到：' + (e.message || e)));
     }
   });
+  // ---------- “⋯”：健身模式、角色声音、发音词典、离线下载 ----------
+  const offState = () => { try { return JSON.parse(call('offlineState') || '{}'); } catch { return {}; } };
+  function bookName() {
+    if (S.ch && S.ch.book) return S.ch.book;
+    const parts = (D.title || '').split(/[_|\-–—]/).map(x => x.trim()).filter(x => x.length >= 2 && x.length <= 30 && x !== (S.ch && S.ch.title) && !/第.{1,9}[章节節回]/.test(x));
+    return parts[0] || location.host;
+  }
+  let offTimer = 0;
+  function watchOffline() {
+    clearInterval(offTimer);
+    offTimer = setInterval(() => {
+      const s = offState();
+      if (more) more.refresh();
+      if (s.running) return;
+      clearInterval(offTimer);
+      status(s.err ? '离线下载没完成：' + s.err : '离线下载完成：' + s.title + (LOCAL ? '，没网也能听这几章' : '，在首页「本机书籍」里，没网也能听'));
+    }, 2000);
+  }
+  const offline = {
+    label: () => {
+      const s = offState();
+      if (s.running) return '正在下载：' + s.done + ' / ' + s.total + ' 段';
+      return LOCAL ? '把这本书后面几章的声音提前存好，没网也能听' : '把本章和后面几章存进「本机书籍」，没网也能听';
+    },
+    async start() {
+      if (offState().running) { status('正在下载，进度在「⋯ → 离线下载」里'); return; }
+      if (!stat().ready) { N.setup(); return; }
+      const n = Math.min(50, parseInt(prompt('从本章开始，下载几章？（最多 50）', '10'), 10) || 0);
+      if (!(n > 0) || !S.ch) return;
+      status('正在整理要下载的章节…');
+      const list = [S.ch];
+      try {
+        while (list.length < n && list[list.length - 1].next) {
+          const c = await chapter(list[list.length - 1].next);
+          c.plan = plan(c);
+          list.push(c);
+        }
+      } catch (e) { if (list.length < 2) { status('读取后面的章节失败：' + (e.message || e)); return; } }
+      // 读本机书的后面几章会改“上次读到”，改回本章
+      if (LOCAL) { const m = /^tingye-book:([0-9a-f]+)\/(\d+)$/.exec(S.ch.url); if (m) call('chapter', m[1], +m[2]); }
+      const items = [];
+      for (const c of list) for (const k of c.plan) items.push({ t: k.t, p: partsFor(c, k) });
+      if (R.dirty) saveRoles();
+      const title = bookName() + (LOCAL ? '' : '（离线）');
+      const job = LOCAL ? { title, book: /^tingye-book:([0-9a-f]+)/.exec(S.ch.url)[1], items } : { title, chapters: list.map(c => ({ name: c.title, text: c.ps.join('\n') })), items };
+      const ok = call('download', JSON.stringify(job));
+      status(ok ? '开始下载 ' + list.length + ' 章（' + items.length + ' 段），请先别关听页' : '已经在下载了');
+      if (ok) watchOffline();
+    },
+  };
+  function rolesInfo() {
+    if (!R.voices.length) return { ok: false, why: '先在首页设置云端声音。' };
+    const cnt = store('cnt:' + BOOK) || {};
+    const people = Object.keys(cnt).filter(n => cnt[n] > 0).sort((a, b) => cnt[b] - cnt[a]).slice(0, 30)
+      .map(n => ({ name: n, count: cnt[n], voice: roleVoice(R, n) }));
+    if (R.dirty) saveRoles();
+    return { ok: true, on: R.on, people, voices: R.voices };
+  }
+  more = makeMore({
+    toggle,
+    skip,
+    info: () => {
+      const left = S.chunks.slice(S.i).reduce((n, c) => n + c.t.length, 0) / (4.4 * S.rate) / 60;
+      return { title: S.ch ? S.ch.title : '', pos: S.chunks.length ? (S.i + 1) + '/' + S.chunks.length : '', left: S.chunks.length ? Math.max(1, Math.ceil(left)) : 0, playing: S.playing };
+    },
+    roles: rolesInfo,
+    setRolesOn: v => { R.on = v; saveRoles(); resynth(); },
+    setRole: (n, id) => { R.map[n] = id; saveRoles(); resynth(); },
+    dict: () => userDict(),
+    setDict: l => { call('setDict', JSON.stringify(l)); resynth(); },
+    box: () => S.box,
+    offline,
+  });
+  if (offState().running) watchOffline();
+
   // 收起后留一个小按钮，点一下再展开
   const pill = D.createElement('div');
   pill.className = 'tingye-host';

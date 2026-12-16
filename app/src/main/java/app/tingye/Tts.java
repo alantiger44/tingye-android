@@ -356,14 +356,43 @@ final class Tts {
     }
 
     static File synth(Context c, String text, String narr, String dlg) throws IOException {
+        if (narr.isEmpty()) throw new Fail(0, "请先在首页选择朗读声音");
+        List<String[]> parts = new ArrayList<>();
+        for (String[] p : parts(applyDict(text, dict(c)), narr, dlg)) parts.add(p);
+        return render(c, parts);
+    }
+
+    /** 网页已经分好的片段 [{voice, text}]（角色声音、发音词典都在网页里处理过）。 */
+    static File synthParts(Context c, String json) throws IOException {
+        List<String[]> parts = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(json);
+            String narr = ref(c, cur(c));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                String v = o.optString("voice", ""), t = sayable(o.optString("text", ""));
+                String r = isId(v) ? v : !v.isEmpty() ? ref(c, v) : "";
+                if (r.isEmpty()) r = narr;
+                if (letters(t) == 0) continue;
+                String[] last = parts.isEmpty() ? null : parts.get(parts.size() - 1);
+                if (last != null && last[0].equals(r)) last[1] += t;
+                else parts.add(new String[]{r, t});
+            }
+        } catch (JSONException e) {
+            throw new IOException("朗读片段格式不对");
+        }
+        return render(c, parts);
+    }
+
+    /** 每个片段单独合成，再拼成一条 MP3，缓存在本机。 */
+    private static File render(Context c, List<String[]> parts) throws IOException {
         String model = model(c), key = key(c);
         if (key.isEmpty()) throw new Fail(0, "请先在首页设置 Fish Audio 的 Key");
-        if (narr.isEmpty()) throw new Fail(0, "请先在首页选择朗读声音");
         File dir = new File(c.getCacheDir(), "tts");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法写入缓存");
-        List<String[]> parts = parts(text, narr, dlg);
         if (parts.isEmpty()) throw new Fail(0, "这段没有可以读的文字");
-        // v54：缓存名换了，旧版本可能漏字的缓存不再使用
+        for (String[] p : parts) if (p[0].isEmpty()) throw new Fail(0, "请先在首页选择朗读声音");
+        // v54 起缓存名换了，旧版本可能漏字的缓存不再使用
         StringBuilder id = new StringBuilder("v54\u0001").append(model);
         for (String[] p : parts) id.append('\u0001').append(p[0]).append('\u0002').append(p[1]);
         File f = new File(dir, hash(id.toString()) + ".mp3");
@@ -386,6 +415,149 @@ final class Tts {
         if (!tmp.renameTo(f)) throw new IOException("无法写入缓存");
         prune(dir);
         return f;
+    }
+
+    // ---------- 发音词典：[[词, 读成]]，合成前把词换成同音字 ----------
+
+    static List<String[]> dict(Context c) {
+        List<String[]> out = new ArrayList<>();
+        String[][] base = {{"单于", "蝉于"}, {"單于", "蟬于"}, {"尉迟", "玉迟"}, {"尉遲", "玉遲"}, {"万俟", "莫其"}, {"萬俟", "莫其"}, {"澹台", "谈台"}, {"澹臺", "談臺"}, {"酆都", "丰都"}};
+        java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+        for (String[] e : base) m.put(e[0], e[1]);
+        try {
+            JSONArray a = new JSONArray(dictJson(c));
+            for (int i = 0; i < a.length(); i++) {
+                JSONArray e = a.optJSONArray(i);
+                if (e != null && !e.optString(0).isEmpty()) m.put(e.optString(0), e.optString(1));
+            }
+        } catch (JSONException ignored) {
+        }
+        for (java.util.Map.Entry<String, String> e : m.entrySet()) if (!e.getKey().equals(e.getValue())) out.add(new String[]{e.getKey(), e.getValue()});
+        out.sort((x, y) -> y[0].length() - x[0].length());
+        return out;
+    }
+
+    static String dictJson(Context c) {
+        return prefs(c).getString("dict", "[]");
+    }
+
+    static void setDict(Context c, String json) {
+        try {
+            JSONArray a = new JSONArray(json), ok = new JSONArray();
+            for (int i = 0; i < a.length() && ok.length() < 500; i++) {
+                JSONArray e = a.optJSONArray(i);
+                if (e == null) continue;
+                String w = e.optString(0).trim(), r = e.optString(1).trim();
+                if (w.isEmpty() || w.length() > 20 || r.length() > 40) continue;
+                ok.put(new JSONArray().put(w).put(r));
+            }
+            prefs(c).edit().putString("dict", ok.toString()).apply();
+        } catch (JSONException ignored) {
+        }
+    }
+
+    static String applyDict(String t, List<String[]> list) {
+        if (list.isEmpty()) return t;
+        StringBuilder out = new StringBuilder();
+        outer:
+        for (int i = 0; i < t.length(); ) {
+            for (String[] e : list) if (t.startsWith(e[0], i)) { out.append(e[1]); i += e[0].length(); continue outer; }
+            out.append(t.charAt(i++));
+        }
+        return out.toString();
+    }
+
+    // ---------- 离线下载：本机书籍的段落提前合成，存在 files/offline/书ID/ ----------
+
+    static volatile String offTitle = "", offErr = "", offBook = "";
+    static volatile int offDone, offTotal;
+    static volatile boolean offRunning;
+
+    private static File offDir(Context c, String book) {
+        return new File(new File(c.getFilesDir(), "offline"), book.replaceAll("[^0-9a-f]", ""));
+    }
+
+    /** 这一段有没有离线音频（只认本机书籍 tingye-book:书ID/章）。 */
+    static File offline(Context c, String url, String text) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^tingye-book:([0-9a-f]+)/").matcher(url == null ? "" : url);
+        if (!m.find()) return null;
+        File f = new File(offDir(c, m.group(1)), hash(text) + ".mp3");
+        return f.length() > 400 ? f : null;
+    }
+
+    static void removeOffline(Context c, String book) {
+        File dir = offDir(c, book);
+        File[] all = dir.listFiles();
+        if (all != null) for (File f : all) //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        //noinspection ResultOfMethodCallIgnored
+        dir.delete();
+    }
+
+    static JSONObject offlineState() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("running", offRunning).put("done", offDone).put("total", offTotal).put("title", offTitle).put("err", offErr).put("book", offBook);
+        } catch (JSONException ignored) {
+        }
+        return o;
+    }
+
+    /**
+     * {title, book, chapters:[{name, text}], items:[{t, p:[{voice,text}]}]}
+     * 网页小说：chapters 存成一本本机书籍；本机书籍：给 book。之后按顺序合成每一段。
+     */
+    static synchronized boolean startDownload(Context c, String json) {
+        if (offRunning) return false;
+        final JSONObject o;
+        try {
+            o = new JSONObject(json);
+        } catch (JSONException e) {
+            return false;
+        }
+        offRunning = true;
+        offErr = "";
+        offDone = 0;
+        offTotal = 0;
+        offTitle = o.optString("title");
+        Context app = c.getApplicationContext();
+        new Thread(() -> {
+            try {
+                String book = o.optString("book");
+                JSONArray chs = o.optJSONArray("chapters");
+                if (chs != null && chs.length() > 0) book = Books.importJson(app, new JSONObject().put("title", offTitle).put("chapters", chs).toString(), "web");
+                if (!book.matches("[0-9a-f]+")) throw new IOException("没找到要下载的书");
+                offBook = book;
+                File dir = offDir(app, book);
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("手机空间不足");
+                JSONArray items = o.getJSONArray("items");
+                offTotal = items.length();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.getJSONObject(i);
+                    File f = new File(dir, hash(it.optString("t")) + ".mp3");
+                    if (f.length() <= 400) {
+                        JSONArray p = it.optJSONArray("p");
+                        File got = p != null ? synthParts(app, p.toString()) : synth(app, it.optString("t"));
+                        copy(got, f);
+                    }
+                    offDone = i + 1;
+                }
+            } catch (Exception e) {
+                offErr = message(e);
+            } finally {
+                offRunning = false;
+            }
+        }, "offline").start();
+        return true;
+    }
+
+    private static void copy(File from, File to) throws IOException {
+        File tmp = new File(to.getPath() + ".part");
+        try (java.io.FileInputStream in = new java.io.FileInputStream(from); FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[16384];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        }
+        if (!tmp.renameTo(to)) throw new IOException("无法写入离线音频");
     }
 
     // ---------- 声音库 ----------

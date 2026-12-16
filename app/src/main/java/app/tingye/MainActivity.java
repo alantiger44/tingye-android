@@ -749,6 +749,52 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             else Tts.prefs(MainActivity.this).edit().putFloat("rate", r).apply();
         }
 
+        // ---- 正文页：角色声音、发音词典、离线下载 ----
+        @JavascriptInterface
+        public String roleVoices(String t) {
+            if (!ok(t)) return "{}";
+            JSONObject o = new JSONObject();
+            try {
+                android.content.Context c = MainActivity.this;
+                JSONArray vs = new JSONArray();
+                if (!Tts.voice(c).isEmpty()) vs.put(new JSONObject().put("id", "calm").put("title", "平静男声"));
+                JSONArray lib = Tts.voices(c);
+                for (int i = 0; i < lib.length(); i++) {
+                    JSONObject v = lib.getJSONObject(i);
+                    vs.put(new JSONObject().put("id", v.optString("id")).put("title", v.optString("title")));
+                }
+                o.put("narr", Tts.cur(c)).put("dlg", Tts.dlg(c)).put("voices", vs);
+            } catch (JSONException ignored) {
+            }
+            return o.toString();
+        }
+
+        @JavascriptInterface
+        public String dict(String t) {
+            return ok(t) ? Tts.dictJson(MainActivity.this) : "[]";
+        }
+
+        @JavascriptInterface
+        public void setDict(String t, String json) {
+            if (ok(t) && json != null) Tts.setDict(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public void update(String t, String json) {
+            PlayerService p = PlayerService.inst;
+            if (ok(t) && p != null && json != null) p.update(json);
+        }
+
+        @JavascriptInterface
+        public boolean download(String t, String json) {
+            return ok(t) && json != null && Tts.startDownload(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public String offlineState(String t) {
+            return ok(t) ? Tts.offlineState().toString() : "{}";
+        }
+
         @JavascriptInterface
         public void stop(String t) {
             PlayerService p = PlayerService.inst;

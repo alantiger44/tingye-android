@@ -56,6 +56,7 @@ public class PlayerService extends Service {
 
     static final class Item {
         final String id, text, title, url;
+        volatile String parts;   // 网页分好的片段（角色声音），没有时用 text
         volatile Audio.Pcm pcm;
         volatile String error;
         volatile boolean loading;
@@ -328,11 +329,34 @@ public class PlayerService extends Service {
                 JSONObject o = a.getJSONObject(i);
                 String text = o.optString("t", "").trim();
                 if (text.isEmpty()) continue;
-                out.add(new Item(o.optString("id"), text, o.optString("title"), o.optString("url")));
+                Item it = new Item(o.optString("id"), text, o.optString("title"), o.optString("url"));
+                JSONArray p = o.optJSONArray("p");
+                if (p != null && p.length() > 0) it.parts = p.toString();
+                out.add(it);
             }
         } catch (JSONException ignored) {
         }
         return out;
+    }
+
+    /** 角色声音或发音词典改了：还没合成的段落换成新的片段。 */
+    void update(String json) {
+        try {
+            JSONArray a = new JSONArray(json);
+            synchronized (queue) {
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject o = a.getJSONObject(i);
+                    JSONArray p = o.optJSONArray("p");
+                    for (Item it : queue) {
+                        if (!it.id.equals(o.optString("id")) || it.pcm != null || it.loading) continue;
+                        it.parts = p != null && p.length() > 0 ? p.toString() : null;
+                        it.error = null;
+                    }
+                }
+            }
+        } catch (JSONException ignored) {
+        }
+        wakeWriter();
     }
 
     private int size() {
@@ -533,7 +557,9 @@ public class PlayerService extends Service {
                 try {
                     int at = indexOf(it);
                     if (at < 0 || at + 1 < cur || at > cur + AHEAD + 2) return;
-                    File f = Tts.synth(this, it.text);
+                    File f = Tts.offline(this, it.url, it.text);
+                    String p = it.parts;
+                    if (f == null) f = p != null ? Tts.synthParts(this, p) : Tts.synth(this, it.text);
                     it.pcm = Audio.decode(f);
                 } catch (Exception e) {
                     it.error = Tts.message(e);
