@@ -356,10 +356,15 @@ final class Tts {
     }
 
     static File synth(Context c, String text, String narr, String dlg) throws IOException {
+        return render(c, resolveText(c, text, narr, dlg));
+    }
+
+    /** 一段文字 → 真正要合成的片段（发音词典、旁白和对话已分好）。 */
+    static List<String[]> resolveText(Context c, String text, String narr, String dlg) throws IOException {
         if (narr.isEmpty()) throw new Fail(0, "请先在首页选择朗读声音");
         List<String[]> parts = new ArrayList<>();
         for (String[] p : parts(applyDict(text, dict(c)), narr, dlg)) parts.add(p);
-        return render(c, parts);
+        return parts;
     }
 
     /** 声音或词典改过的次数：改之前开始合成的音频不再使用。 */
@@ -379,6 +384,11 @@ final class Tts {
      * 换了旁白或对白声音后，已经排好队的片段也改用新声音（角色各自的声音不变）。
      */
     static File synthParts(Context c, String json, String pn, String pd, String toN, String toD) throws IOException {
+        return render(c, resolve(c, json, pn, pd, toN, toD));
+    }
+
+    /** 网页分好的片段 → 真正要合成的片段（换过的旁白、对白已改成现在的声音）。 */
+    static List<String[]> resolve(Context c, String json, String pn, String pd, String toN, String toD) throws IOException {
         List<String[]> parts = new ArrayList<>();
         try {
             JSONArray a = new JSONArray(json);
@@ -398,7 +408,7 @@ final class Tts {
         } catch (JSONException e) {
             throw new IOException("朗读片段格式不对");
         }
-        return render(c, parts);
+        return parts;
     }
 
     /** 每个片段单独合成，再拼成一条 MP3，缓存在本机。 */
@@ -495,17 +505,72 @@ final class Tts {
         return new File(new File(c.getFilesDir(), "offline"), book.replaceAll("[^0-9a-f]", ""));
     }
 
-    /** 离线文件名跟着旁白、对白声音走：换了声音就不会再放旧声音的离线音频。 */
+    /** 1.0.9 的离线文件名（只认旁白、对白）；1.0.7/1.0.8 只认文字。现在只在没网时拿来顶上。 */
     private static String offName(String narrRef, String dlgRef, String text) {
         return hash("off551\u0001" + narrRef + "\u0001" + dlgRef + "\u0001" + text) + ".mp3";
     }
 
-    /** 这一段有没有用现在的声音准备好的离线音频（只认本机书籍 tingye-book:书ID/章）。 */
-    static File offline(Context c, String url, String text) {
+    /** 离线文件名 = 模型 + 真正要合成的每一段（声音和文字）：人物声音、读音改了都对不上，就会联网用新设置读。 */
+    static String partsName(Context c, List<String[]> parts) {
+        StringBuilder id = new StringBuilder("off553\u0001").append(model(c));
+        for (String[] p : parts) id.append('\u0001').append(p[0]).append('\u0002').append(p[1]);
+        return hash(id.toString()) + ".mp3";
+    }
+
+    private static String bookOf(String url) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("^tingye-book:([0-9a-f]+)/").matcher(url == null ? "" : url);
-        if (!m.find()) return null;
-        File f = new File(offDir(c, m.group(1)), offName(ref(c, cur(c)), ref(c, dlg(c)), text));
-        return f.length() > 400 ? f : null;
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** 这一段有没有和现在设置完全一样的离线录音（只认本机书籍 tingye-book:书ID/章）。 */
+    static File offline(Context c, String url, String text, String partsJson, String pn, String pd) {
+        String book = bookOf(url);
+        if (book == null) return null;
+        try {
+            List<String[]> parts = partsJson != null ? resolve(c, partsJson, pn, pd, cur(c), dlg(c)) : resolveText(c, text, ref(c, cur(c)), ref(c, dlg(c)));
+            File f = new File(offDir(c, book), partsName(c, parts));
+            return f.length() > 400 ? f : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** 没网时：这本书以前下载的这段录音（声音、读音可能是旧的）。只在本书里找，不借用别的书。 */
+    static File offlineOld(Context c, String url, String text) {
+        String book = bookOf(url);
+        if (book == null) return null;
+        File dir = offDir(c, book);
+        List<String> names = new ArrayList<>();
+        try {
+            JSONObject map = new JSONObject(readText(new File(dir, "texts.json")));
+            String n = map.optString(hash(text), "");
+            if (!n.isEmpty()) names.add(n);
+        } catch (Exception ignored) {
+        }
+        names.add(offName(ref(c, cur(c)), ref(c, dlg(c)), text));
+        names.add(hash(text) + ".mp3");
+        for (String n : names) {
+            File f = new File(dir, n);
+            if (f.length() > 400) return f;
+        }
+        return null;
+    }
+
+    private static String readText(File f) throws IOException {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        }
+    }
+
+    private static void writeText(File f, String s) throws IOException {
+        File tmp = new File(f.getPath() + ".part");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(s.getBytes("UTF-8"));
+        }
+        if (!tmp.renameTo(f)) throw new IOException("手机空间不足");
     }
 
     static void removeOffline(Context c, String book) {
@@ -558,15 +623,34 @@ final class Tts {
                 // 开始下载时的声音：下载过程中换声音也不会混在一起
                 String toN = cur(app), toD = dlg(app), pn = o.optString("n"), pd = o.optString("d");
                 String nRef = ref(app, toN), dRef = ref(app, toD);
-                for (int i = 0; i < items.length(); i++) {
-                    JSONObject it = items.getJSONObject(i);
-                    File f = new File(dir, offName(nRef, dRef, it.optString("t").trim()));
-                    if (f.length() <= 400) {
+                // 文字 → 录音文件：换了设置、又没网时，用这本书以前下载的录音顶上
+                File mapFile = new File(dir, "texts.json");
+                JSONObject map;
+                try {
+                    map = new JSONObject(readText(mapFile));
+                } catch (Exception e) {
+                    map = new JSONObject();
+                }
+                try {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject it = items.getJSONObject(i);
+                        String t = it.optString("t").trim();
                         JSONArray p = it.optJSONArray("p");
-                        File got = p != null ? synthParts(app, p.toString(), pn, pd, toN, toD) : synth(app, it.optString("t"), nRef, dRef);
-                        copy(got, f);
+                        List<String[]> parts = p != null ? resolve(app, p.toString(), pn, pd, toN, toD) : resolveText(app, t, nRef, dRef);
+                        File f = new File(dir, partsName(app, parts));
+                        if (f.length() <= 400) {
+                            copy(render(app, parts), f);
+                            if (f.length() <= 400) throw new IOException("存不进手机，可能空间不够");
+                        }
+                        map.put(hash(t), f.getName());
+                        offDone = i + 1;
+                        if (offDone % 20 == 0) writeText(mapFile, map.toString());
                     }
-                    offDone = i + 1;
+                } finally {
+                    try {
+                        writeText(mapFile, map.toString());
+                    } catch (IOException ignored) {
+                    }
                 }
             } catch (Exception e) {
                 offErr = message(e);

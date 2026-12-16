@@ -597,9 +597,20 @@ public class PlayerService extends Service {
                     int at = indexOf(it);
                     if (at < 0 || at + 1 < cur || at > cur + AHEAD + 2) return;
                     final int v0 = it.ver, g0 = Tts.ver;
-                    File f = Tts.offline(this, it.url, it.text);
                     String p = it.parts;
-                    if (f == null) f = p != null ? Tts.synthParts(this, p, it.narr, it.dlg, Tts.cur(this), Tts.dlg(this)) : Tts.synth(this, it.text);
+                    // 离线录音：设置完全一样才用；对不上就联网用新设置读
+                    File f = Tts.offline(this, it.url, it.text, p, it.narr, it.dlg);
+                    if (f == null) {
+                        try {
+                            f = p != null ? Tts.synthParts(this, p, it.narr, it.dlg, Tts.cur(this), Tts.dlg(this)) : Tts.synth(this, it.text);
+                        } catch (java.io.IOException e) {
+                            // 没网：用这本书以前下载的这段录音顶上（声音、读音可能是旧的）
+                            File old = Tts.offlineOld(this, it.url, it.text);
+                            if (old == null) throw e;
+                            f = old;
+                            noteOnce("没网，先放这本书之前下载的录音（声音可能是旧的）");
+                        }
+                    }
                     Audio.Pcm pcm = Audio.decode(f);
                     if (v0 == it.ver && g0 == Tts.ver) it.pcm = pcm;   // 合成期间换了声音：这段作废，重新合成
                 } catch (Exception e) {
@@ -610,6 +621,14 @@ public class PlayerService extends Service {
                 }
             });
         }
+    }
+
+    private boolean noted;
+
+    private void noteOnce(String msg) {
+        if (noted) return;
+        noted = true;
+        main.post(() -> android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show());
     }
 
     private boolean drained() {

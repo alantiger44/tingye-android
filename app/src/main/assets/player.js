@@ -89,7 +89,7 @@
   function titleOf(d) {
     const h = d.querySelector('h1');
     let t = (h ? h.textContent : '') || (d.title || '').split(/[_|\-–—]/)[0];
-    return t.replace(/\s+/g, ' ').replace(/[（(]\s*\d+\s*\/\s*\d+\s*[）)]\s*$/, '').trim().slice(0, 80);
+    return cleanTitle(t.replace(/\s+/g, ' ').replace(/[（(]\s*\d+\s*\/\s*\d+\s*[）)]\s*$/, '').trim()).slice(0, 80);
   }
   // 标题去掉空格和标点后比较（正文开头常常把标题再写一遍，标点、空格会略有不同）
   const tkey = s => String(s || '').replace(/[\s\p{P}\p{S}]/gu, '');
@@ -231,6 +231,31 @@
   // ---------- 共用：对话拆分、发音词典、角色识别（Safari 书签、安卓、iPhone App 都用这一份） ----------
   const OPEN = '“「『', CLOSE = '”」』';
   const letters = t => String(t || '').replace(/[^\p{L}\p{N}]/gu, '').length;
+  // 引号里是名词、称呼、强调的词（叫做“天下第一剑”、所谓的“规矩”、写着“禁止入内”），不是有人在说话
+  const TERM_BEFORE = /(?:的|是|叫|叫做|称为|称作|名为|名叫|号称|所谓|写着|印着|刻着|标着|这个|那个|这种|那种|一个|一种|两个字|几个字|个字)\s*$/;
+  const isTerm = (inside, pre) => !/[。！？!?…，,、～~—；;：:]/.test(inside) && letters(inside) <= 12 && TERM_BEFORE.test(pre);
+  // 章节名只有章号（或章号写了两遍）时只留一次：「第二章」「第218章 第218章」→ 章号；有副标题的不动
+  const TITLE_RE = /^(第\s*[一二三四五六七八九十百千万零〇两兩\d０-９]+\s*[章回集部节節卷话話])\s*[:：、.．\s]*(.*)$/;
+  function cleanTitle(t) {
+    t = String(t || '').trim();
+    const u = t.match(TITLE_RE);
+    if (!u) return t;
+    const K = x => x.replace(/[\s:：、.．，,·]/g, '');
+    let rest = u[2].trim(), dup = false;
+    const again = rest.match(TITLE_RE);
+    if (again && K(again[1]) === K(u[1])) { rest = again[2].trim(); dup = true; }
+    if (!rest || K(rest) === K(u[1])) return u[1];
+    return dup ? u[1] + ' ' + rest : t;
+  }
+  // 一章的指纹：同一章再打开、重新排版时，人物台词次数不会再加一遍
+  function chKey(t) { t = String(t || ''); let h = 5381; for (let i = 0; i < t.length; i++) h = (Math.imul(h, 33) + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + t.length.toString(36); }
+  function addCount(cnt, seen, key, count) {
+    if (seen.includes(key)) return false;
+    seen.push(key);
+    if (seen.length > 500) seen.splice(0, seen.length - 500);
+    for (const [n, c] of count) cnt[n] = (cnt[n] || 0) + c;
+    return true;
+  }
 
   // 旁白和引号里的对话分开。who[k] 是本段第 k 个前引号的说话人，lead 是本段开头还在引号里时的说话人；
   // pick(说话人) 返回声音。没有 who 时，对话都用 dlg。
@@ -240,7 +265,7 @@
     let inQ = false;
     for (const c of text) { if (OPEN.includes(c)) break; if (CLOSE.includes(c)) { inQ = true; break; } }
     const out = [];
-    let cur = '', before = '', k = -1, spk = lead;
+    let cur = '', before = '', pre = '', k = -1, spk = lead, depth = inQ ? 1 : 0;
     const flush = q => {
       const t = cur;
       cur = '';
@@ -248,21 +273,29 @@
       const last = out[out.length - 1];
       if (!letters(t)) { if (last) last.text += t; else cur = t; return; }
       // 引号里是一个词（比如 所谓的“修炼”）时还是旁白读；是一句话、或者前面是冒号时用对话声音
-      const said = letters(t) >= 6 || /[。！？!?…，,、～~—]/.test(t.slice(1)) || !before || /[：:，,。！？!?]/.test(before);
+      const said = !isTerm(t.slice(1, -1), pre) && (letters(t) >= 6 || /[。！？!?…，,、～~—]/.test(t.slice(1)) || !before || /[：:，,。！？!?]/.test(before));
       const voice = q && said ? (who ? pick(spk) : dlg) : narr;
       if (last && last.voice === voice) last.text += t;
       else out.push({ voice, text: t });
     };
     for (const c of text) {
       if (OPEN.includes(c)) {
-        before = (cur || (out.length ? out[out.length - 1].text : '')).trim().slice(-1);
-        flush(inQ);
-        // 引号里又套引号时，说话人不变
-        if (!inQ && who) spk = who[k + 1];
-        k++;
+        // 引号里又套引号时：说话人不变，也不在这里断开
+        if (depth === 0) {
+          const prev = (cur || (out.length ? out[out.length - 1].text : '')).trim();
+          before = prev.slice(-1); pre = prev.slice(-8);
+          flush(false);
+          if (who) spk = who[k + 1];
+        }
+        k++; depth++;
         inQ = true; cur += c; continue;
       }
-      if (CLOSE.includes(c)) { cur += c; flush(inQ); inQ = false; continue; }
+      if (CLOSE.includes(c)) {
+        cur += c;
+        if (depth > 0) depth--;
+        if (depth === 0) { flush(inQ); inQ = false; }
+        continue;
+      }
       cur += c;
     }
     flush(inQ);
@@ -357,7 +390,8 @@
       for (const q of qs) if (q.b < 0) q.b = p.length;
       const res = [];
       let last = '', prevEnd = 0, main = '';
-      const outside = p.replace(/[“「『][^”」』]*[”」』]?/g, '');
+      let outside = '', dep = 0;
+      for (const ch of p) { if (OPEN.includes(ch)) dep++; else if (CLOSE.includes(ch)) dep = Math.max(0, dep - 1); else if (!dep) outside += ch; }
       const pure = qs.length > 0 && letters(outside) === 0;
       for (let j = 0; j < qs.length; j++) {
         const q = qs[j];
@@ -366,7 +400,7 @@
         let pre = p.slice(prevEnd, q.a);
         const cut = Math.max(pre.search(/[。！？!?…；;\n][^。！？!?…；;\n]*$/), -1);
         if (cut >= 0) pre = pre.slice(cut + 1);
-        const said = letters(inside) >= 6 || /[。！？!?…，,、～~—]/.test(inside) || !pre.trim() || /[：:，,。！？!?]\s*$/.test(pre);
+        const said = !isTerm(inside, pre) && (letters(inside) >= 6 || /[。！？!?…，,、～~—]/.test(inside) || !pre.trim() || /[：:，,。！？!?]\s*$/.test(pre));
         if (!said) { res.push(''); prevEnd = q.b + 1; continue; }
         let post = p.slice(q.b + 1);
         const stop = post.search(/[。！？!?…；;“「『\n]/);
@@ -467,7 +501,7 @@
     }
     return scan;
   }
-  // ---------- “⋯”菜单：健身模式、角色声音、发音词典（平时收着，不占地方） ----------
+  // ---------- “⋯”菜单：锁屏模式（大按钮、防误触）、角色声音、发音词典（平时收着，不占地方） ----------
   // api: toggle() skip(n) info()→{title,pos,left,playing} roles()→{ok,on,people,voices,why}
   //      setRolesOn(b) setRole(name,id) dict()→[[词,读成]] setDict(list) box()→正文容器
   //      可选：offline {label(), start(ask)}；items() 自定义菜单行；pages {名字: ()=>({title, html})}；act(名字, 按钮)
@@ -479,8 +513,10 @@
     root.innerHTML = '<style>' +
       ':host{font:15px/1.45 -apple-system,system-ui,sans-serif;color:#f3f3f5}*{box-sizing:border-box}' +
       'button,select{font:inherit;color:inherit;background:#222731;border:0;border-radius:12px;-webkit-tap-highlight-color:transparent}button:active{opacity:.6}' +
-      '.bg{position:absolute;inset:0;background:rgba(0,0,0,.45)}' +
-      '.sh{position:absolute;left:0;right:0;bottom:0;max-height:80vh;overflow:auto;background:#191d25;border-radius:18px 18px 0 0;padding:14px 16px calc(18px + env(safe-area-inset-bottom));border-top:1px solid #2b303b}' +
+      '.bg{position:absolute;inset:0;background:rgba(5,8,14,.5);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}' +
+      '.sh{position:absolute;left:0;right:0;bottom:0;max-height:80vh;overflow:auto;background:#171b23;border-radius:22px 22px 0 0;padding:10px 16px calc(18px + env(safe-area-inset-bottom));border-top:1px solid #2b303b;animation:up .22s ease-out}' +
+      '.sh:before{content:"";display:block;width:38px;height:5px;border-radius:3px;background:#3a3f4b;margin:0 auto 10px}@keyframes up{from{transform:translateY(28px);opacity:.5}}@media (prefers-reduced-motion:reduce){.sh{animation:none}}' +
+      '.pick{position:relative}.pick select{position:absolute;inset:0;width:100%;height:100%;max-width:none;opacity:0;-webkit-appearance:none;appearance:none}.pick .pv{font-weight:400;color:#b1b6c2;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pick i{color:#6f7686;font-style:normal}.sec{color:#989fad;font-size:13px;margin:16px 4px 6px}' +
       '.hd{display:flex;align-items:center;gap:8px;margin-bottom:6px}.hd b{flex:1;font-size:17px}.hd button{background:none;color:#989fad;font-size:22px;padding:0 6px}' +
       '.list{background:#222731;border-radius:14px;overflow:hidden;margin-top:8px}' +
       '.it{display:flex;align-items:center;width:100%;text-align:left;padding:13px 14px;gap:10px;background:none;border-radius:0}.it+.it{border-top:1px solid #2d323d}.it span{flex:1}.it small{color:#989fad}.it i{color:#6f7686;font-style:normal}' +
@@ -508,7 +544,7 @@
     // 菜单行：{m, title, sub, on(开关时给 true/false)}
     function items() {
       if (api.items) return api.items();
-      const r = api.roles(), d = api.dict(), out = [{ m: 'gym', title: api.gymName || '健身模式', sub: '大按钮，防误触' }];
+      const r = api.roles(), d = api.dict(), out = [{ m: 'gym', title: api.gymName || '锁屏模式', sub: '大按钮，防误触' }];
       out.push({ m: 'roles', title: '角色声音', sub: !r.ok ? '暂时不能用' : r.on ? '开' : '关' });
       out.push({ m: 'dict', title: '发音词典', sub: d.length ? d.length + ' 个词' : '' });
       if (api.offline) out.push({ m: 'off', title: '离线下载', sub: api.offline.label(), id: 'off' });
@@ -535,7 +571,10 @@
             const seen = new Set(), list = r.voices.filter(v => !seen.has(v.id) && seen.add(v.id));
             const tag = v => v.id === r.dlg ? ' · 对白' : v.id === r.narr ? ' · 旁白' : '';
             const opts = id => list.map(v => '<option value="' + esc(v.id) + '"' + (v.id === id ? ' selected' : '') + '>' + esc(v.title + tag(v)) + '</option>').join('');
-            h += r.people.length ? '<div class="list">' + r.people.map(x => '<div class="row"><span>' + esc(x.name) + '</span><select data-n="' + esc(x.name) + '">' + opts(x.voice) + '</select></div>').join('') + '</div>'
+            // 每行只显示「人名  音色 ›」；点一下用系统选单选（不会被别的更新打断）
+            const name = id => { const v = list.find(x => x.id === id); return v ? v.title : '默认对白'; };
+            h += r.people.length ? '<div class="sec">本书角色</div><div class="list">' + r.people.map(x => '<label class="row pick"><span>' + esc(x.name) + '</span><b class="pv">' + esc(name(x.voice)) + '</b><i>›</i><select data-n="' + esc(x.name) + '" aria-label="' + esc(x.name) + '的声音">' + opts(x.voice) + '</select></label>').join('') + '</div>' +
+              '<div class="sec">其他人物</div><div class="list"><div class="row"><span>认不出是谁的对白</span><small>跟随默认对白' + (r.dlg && list.some(v => v.id === r.dlg) ? '（' + esc(name(r.dlg)) + '）' : '') + '</small></div></div>'
               : '<div class="tip">读到有对话的地方后，人物会出现在这里。</div>';
           }
         }
@@ -579,10 +618,14 @@
     });
     root.addEventListener('change', ev => {
       const s = ev.target.closest('select');
-      if (s && s.dataset.n) api.setRole(s.dataset.n, s.value);
+      if (s && s.dataset.n) {
+        api.setRole(s.dataset.n, s.value);
+        const pv = s.parentNode.querySelector('.pv');
+        if (pv && s.selectedOptions[0]) pv.textContent = s.selectedOptions[0].textContent.replace(/ · (旁白|对白)$/, '');
+      }
     });
 
-    // ---------- 健身模式 ----------
+    // ---------- 锁屏模式（大按钮、防误触；以前叫健身模式） ----------
     let locked = false, wl = null, holdT = 0, swallow = false, hx = 0, hy = 0;
     const want = () => { try { if (navigator.wakeLock && gym.style.display !== 'none') navigator.wakeLock.request('screen').then(l => { wl = l; }, () => {}); } catch {} };
     const release = () => { try { if (wl) wl.release(); } catch {} wl = null; };
@@ -713,9 +756,9 @@
     const old = store('names:' + BOOK) || [];
     const all = [...new Set(old.concat(ch.names))].slice(-300);
     if (all.length !== old.length) store('names:' + BOOK, all);
-    const cnt = store('cnt:' + BOOK) || {};
-    if (ch.scan) for (const [n, c] of ch.scan.count) cnt[n] = (cnt[n] || 0) + c;
-    store('cnt:' + BOOK, cnt);
+    // 同一章只数一次（再打开、刷新网页不会越数越多）
+    const cnt = store('cnt:' + BOOK) || {}, seen = store('seen:' + BOOK) || [];
+    if (ch.scan && addCount(cnt, seen, chKey(ch.ps ? ch.ps.join('\n') : ch.title || ''), ch.scan.count)) { store('cnt:' + BOOK, cnt); store('seen:' + BOOK, seen); }
   }
   const partsFor = (ch, c) => speakParts(c.t, { narr: R.narr, dlg: R.dlg, dict: DICT, R: R.voices.length ? R : null, who: c.who, lead: c.lead });
   function partsOf(it) {
@@ -1013,7 +1056,6 @@
     return { ok: true, on: R.on, people, voices: R.voices, narr: R.narr, dlg: R.dlg };
   }
   more = makeMore({
-    gymName: '锁屏模式',   // 安卓版叫「锁屏模式」
     toggle,
     skip,
     info: () => {
