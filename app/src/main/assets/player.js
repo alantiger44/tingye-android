@@ -511,7 +511,7 @@
         const r = api.roles(), d = api.dict();
         sh.innerHTML = '<div class="hd"><b>更多</b><button data-m="close" aria-label="关闭">×</button></div>' +
           '<button class="it" data-m="gym"><span>健身模式<br><small>大按钮、防误触，屏幕常亮</small></span>›</button>' +
-          '<button class="it" data-m="roles"><span>角色声音<br><small>' + (!r.ok ? '这个版本还不能用' : r.on ? '开 · 已认出 ' + r.people.length + ' 个人物' : '关') + '</small></span>›</button>' +
+          '<button class="it" data-m="roles"><span>角色声音<br><small>' + (!r.ok ? '暂时不能用' : r.on ? '开 · 已认出 ' + r.people.length + ' 个人物' : '关') + '</small></span>›</button>' +
           '<button class="it" data-m="dict"><span>发音词典<br><small>' + (d.length ? d.length + ' 个词 · ' : '') + '在正文里选中字就能改读音</small></span>›</button>' +
           (api.offline ? '<button class="it" data-m="off"><span>离线下载<br><small>' + esc(api.offline.label()) + '</small></span>›</button>' : '');
       } else if (p === 'roles') {
@@ -537,10 +537,12 @@
       }
     }
     function close() { host.style.display = 'none'; page = ''; release(); }
-    function ask(word) {
+    // 问一句话（iPhone App 里用 App 自己的弹窗）
+    const ask1 = (m, d) => api.prompt ? api.prompt(m, d) : Promise.resolve(prompt(m, d));
+    async function ask(word) {
       const d = api.dict();
       const old = (d.find(e => e[0] === word) || [])[1] || '';
-      const v = prompt('「' + word + '」要读成什么？\n用读音相同的字写，比如“单于”写成“蝉于”。清空就删除。', old);
+      const v = await ask1('「' + word + '」要读成什么？\n用读音相同的字写，比如“单于”写成“蝉于”。清空就删除。', old);
       if (v === null) return;
       const rest = d.filter(e => e[0] !== word);
       if (v.trim()) rest.push([word, v.trim()]);
@@ -555,8 +557,8 @@
       if (m === 'menu' || m === 'roles' || m === 'dict') return show(m);
       if (m === 'gym') return openGym();
       if (m === 'rtog') { api.setRolesOn(!api.roles().on); return show('roles'); }
-      if (m === 'dadd') { const w = (prompt('哪个词读错了？') || '').trim(); if (w) ask(w); return; }
-      if (m === 'off') { close(); api.offline.start(); return; }
+      if (m === 'dadd') { ask1('哪个词读错了？', '').then(w => { w = (w || '').trim(); if (w) ask(w); }); return; }
+      if (m === 'off') { close(); api.offline.start(ask1); return; }
       if (b.dataset.del !== undefined) { const d = api.dict(); d.splice(+b.dataset.del, 1); api.setDict(d); return show('dict'); }
       if (g) return gymTap(g);
     });
@@ -946,10 +948,10 @@
       if (s.running) return '正在下载：' + s.done + ' / ' + s.total + ' 段';
       return LOCAL ? '把这本书后面几章的声音提前存好，没网也能听' : '把本章和后面几章存进「本机书籍」，没网也能听';
     },
-    async start() {
+    async start(ask) {
       if (offState().running) { status('正在下载，进度在「⋯ → 离线下载」里'); return; }
       if (!stat().ready) { N.setup(); return; }
-      const n = Math.min(50, parseInt(prompt('从本章开始，下载几章？（最多 50）', '10'), 10) || 0);
+      const n = Math.min(50, parseInt(await ask('从本章开始，下载几章？（最多 50）', '10'), 10) || 0);
       if (!(n > 0) || !S.ch) return;
       status('正在整理要下载的章节…');
       const list = [S.ch];
