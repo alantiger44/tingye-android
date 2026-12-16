@@ -44,3 +44,9 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    // 本机免费翻译（翻译包按需下载，约 30 MB 一个）和语种识别（模型随安装包）
+    implementation 'com.google.mlkit:translate:17.0.3'
+    implementation 'com.google.mlkit:language-id:17.0.6'
+}

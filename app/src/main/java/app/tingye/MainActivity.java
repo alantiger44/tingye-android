@@ -546,6 +546,13 @@ public class MainActivity extends Activity implements PlayerService.Listener {
             runOnUiThread(MainActivity.this::showSetup);
         }
 
+        /** 打开全局翻译朗读设置页（只在 App 自己的首页可用） */
+        @JavascriptInterface
+        public void openGlobal() {
+            if (!onAssetPage()) return;
+            runOnUiThread(() -> startActivity(new Intent(MainActivity.this, GlobalActivity.class)));
+        }
+
         // ---- 声音（只在 App 自己的首页可用） ----
         @JavascriptInterface
         public String voiceState() {

@@ -1,0 +1,1 @@
+package com.google.mlkit.nl.translate; public class TranslateRemoteModel extends com.google.mlkit.common.model.RemoteModel { final String l; public TranslateRemoteModel(String l){this.l=l;} public String getLanguage(){return l;} public static class Builder { String l; public Builder(String l){this.l=l;} public TranslateRemoteModel build(){return new TranslateRemoteModel(l);} } }

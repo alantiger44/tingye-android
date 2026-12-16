@@ -1,0 +1,1 @@
+package com.google.mlkit.nl.languageid; import com.google.android.gms.tasks.Task; public class LanguageIdentification { public static String NEXT="en"; public static LanguageIdentifier getClient(){ return new LanguageIdentifier(){ public Task<String> identifyLanguage(String s){ return new Task<>(NEXT,null);} public void close(){} }; } }

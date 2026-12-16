@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 系统“文字转语音输出”里听页引擎旁边的设置按钮，打开全局翻译朗读设置页 -->
+<tts-engine xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="app.tingye.GlobalActivity" />

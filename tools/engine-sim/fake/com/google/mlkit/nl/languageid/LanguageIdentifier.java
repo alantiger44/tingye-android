@@ -1,0 +1,1 @@
+package com.google.mlkit.nl.languageid; import com.google.android.gms.tasks.Task; public interface LanguageIdentifier extends java.io.Closeable { Task<String> identifyLanguage(String s); void close(); }

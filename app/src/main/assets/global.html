@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>全局翻译朗读</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #0e1117; color: #f3f3f5; font: 16px/1.6 system-ui, "Noto Sans CJK SC", sans-serif }
+  main { max-width: 640px; margin: 0 auto; padding: 22px 16px 48px }
+  .brand { display: flex; align-items: center; gap: 10px; margin: 4px 0 14px }
+  .brand img { border-radius: 12px }
+  h1 { font-size: 22px; margin: 0 }
+  .card { background: #191d25; border: 1px solid #2b303b; border-radius: 16px; padding: 14px 16px; margin: 12px 0 }
+  h2 { font-size: 16px; margin: 0 0 6px; color: #ffa464 }
+  p { margin: 6px 0; color: #b1b6c2 }
+  ol { margin: 6px 0; padding-left: 20px; color: #b1b6c2 }
+  li { margin: 5px 0 }
+  b { color: #f3f3f5 }
+  button { display: block; width: 100%; border: 0; border-radius: 12px; padding: 12px; margin-top: 10px; font: 700 15px/1.2 system-ui, sans-serif; background: #ff9b57; color: #231908 }
+  button.ghost { background: #222731; color: #f3f3f5; font-weight: 600 }
+  button:disabled { opacity: .5 }
+  .two { display: flex; gap: 8px } .two button { flex: 1 }
+  .small { font-size: 13px; color: #989fad }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #262b35 }
+  .row:last-child { border-bottom: 0 }
+  .row > span { flex: 1; min-width: 0; color: #d6d9e0 }
+  .row small { display: block; color: #989fad; font-size: 12.5px; overflow-wrap: anywhere }
+  .row button { width: auto; margin: 0; padding: 7px 12px; font-size: 14px }
+  select { width: 100%; border: 1px solid #2b303b; background: #0e1117; color: #f3f3f5; border-radius: 10px; padding: 10px; font-size: 15px; margin-top: 4px }
+  label.sel { display: block; margin-top: 10px; color: #b1b6c2; font-size: 14px }
+  label.chk { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; color: #d6d9e0 }
+  label.chk input { width: 20px; height: 20px; margin-top: 2px; accent-color: #ff9b57; flex: none }
+  .ok { color: #8ee0ac } .bad { color: #ff8f8f } .warn { color: #ffc46b }
+  .res { white-space: pre-wrap; font-size: 13.5px; background: #0e1117; border: 1px solid #262b35; border-radius: 10px; padding: 8px 10px; margin-top: 8px; color: #d6d9e0 }
+  details > summary { cursor: pointer; color: #ffa464; font-weight: 700; list-style: none }
+  details > summary::after { content: " ›"; color: #989fad }
+  details[open] > summary::after { content: " ⌄" }
+  .log { font-size: 12.5px; color: #b1b6c2; border-top: 1px solid #262b35; padding: 6px 0; overflow-wrap: anywhere }
+  [hidden] { display: none !important }
+</style>
+<main>
+  <div class="brand">
+    <img src="logo.png" width="40" height="40" alt="" aria-hidden="true">
+    <h1>全局翻译朗读</h1>
+  </div>
+
+  <div class="card" id="guide" hidden>
+    <h2>第一次使用</h2>
+    <ol>
+      <li>在下方「翻译包」里下载<b>日语</b>翻译包（约 30 MB，建议连 Wi-Fi）。读英文书就再下载英语。</li>
+      <li>点「前往系统设置」，在<b>首选引擎</b>里选「听页 · AI 翻译朗读」，<b>语言</b>选日语。系统会弹出“此语音合成引擎能够收集…”的提示：这是安卓对所有第三方朗读引擎的统一提示。听页默认只在本机处理文字，不上传。</li>
+      <li>打开 Play 图书里的日文书，点菜单里的「朗读」。</li>
+    </ol>
+    <p class="small">影响范围：选为系统引擎后，导航、读屏等其他 App 的朗读也会经过听页（同样只在本机处理）。不想翻译时把模式改成「原文」。要恢复原来的声音：系统设置 → 文字转语音输出 → 首选引擎 → 选回原来的引擎。</p>
+    <button id="guideOk">知道了</button>
+  </div>
+
+  <div class="card">
+    <h2>状态</h2>
+    <div class="row"><span>系统首选引擎<small id="sDef">…</small></span></div>
+    <div class="row"><span>中文声音<small id="sVoice">…</small></span></div>
+    <div class="row"><span>翻译包<small id="sModels">…</small></span></div>
+    <div class="two">
+      <button class="ghost" id="sys">前往系统设置</button>
+      <button id="try">测试朗读</button>
+    </div>
+    <div class="res" id="tSelf" hidden></div>
+    <p class="small">「测试朗读」用听页引擎读一句日文例句，走的是和 Play 图书一样的流程。</p>
+  </div>
+
+  <div class="card">
+    <h2>常用设置</h2>
+    <label class="sel">模式
+      <select id="mode">
+        <option value="smart">智能：中文直接读，外语翻译成中文读</option>
+        <option value="orig">原文：不翻译，用原语言的声音读</option>
+      </select>
+    </label>
+    <label class="sel">源语言
+      <select id="lock">
+        <option value="auto">自动识别</option>
+        <option value="ja">固定为日语</option>
+        <option value="en">固定为英语</option>
+        <option value="zh">固定为中文（不翻译）</option>
+      </select>
+    </label>
+    <label class="sel">中文声音（借用手机里的其他朗读引擎）
+      <select id="engine"></select>
+    </label>
+    <label class="sel">翻译包还没下载时
+      <select id="onMissing">
+        <option value="stop">播一句提示，然后停止</option>
+        <option value="orig">改读原文</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="rate"><span>沿用阅读器里设置的语速</span></label>
+    <label class="chk"><input type="checkbox" id="notes"><span>过滤脚注记号（★17、※1 等）<small class="small" style="display:block">正文里的数字和年份（如 1983年）不受影响</small></span></label>
+    <button class="ghost" id="probe">重新检测手机里的朗读引擎</button>
+  </div>
+
+  <div class="card" id="models">
+    <h2>翻译包（免费，本机离线翻译）</h2>
+    <div id="mList"></div>
+    <label class="chk"><input type="checkbox" id="wifi"><span>只在 Wi-Fi 下下载</span></label>
+    <p class="small" id="mFree"></p>
+    <p class="small">第一次下载需要联网，之后断网也能翻译。这是基础机器翻译，人名、术语和文学表达可能不准。</p>
+  </div>
+
+  <div class="card">
+    <details id="fishBox">
+      <summary>云端声音 Fish（高级，默认关闭）</summary>
+      <p>打开后，<b>勾选的 App</b> 的朗读文字会上传到 Fish Audio 合成（只用免费模型，不花钱）。没勾选的 App 仍然只在本机处理。Fish 失败或断网时，自动改用本机声音。</p>
+      <p class="small" id="fKey"></p>
+      <label class="chk"><input type="checkbox" id="fish"><span>允许使用 Fish 云端声音</span></label>
+      <div id="fApps"></div>
+    </details>
+  </div>
+
+  <div class="card">
+    <details id="diagBox">
+      <summary>诊断（测试用）</summary>
+      <div class="two">
+        <button class="ghost" data-t="check">一键自检</button>
+        <button class="ghost" data-t="mt">测试翻译</button>
+      </div>
+      <div class="two">
+        <button class="ghost" data-t="voice">测试中文声音</button>
+        <button class="ghost" data-t="self">完整流程</button>
+      </div>
+      <div class="res" id="tCheck" hidden></div>
+      <div class="res" id="tMt" hidden></div>
+      <div class="res" id="tVoice" hidden></div>
+      <label class="chk"><input type="checkbox" id="prompt"><span>下次朗读前先播一句「听页翻译朗读引擎已成功接入」（只播一次，之后自动关闭；只听到这句不算测试通过）</span></label>
+      <p id="dSum"></p>
+      <div id="dLog"></div>
+      <div class="two">
+        <button id="copy">复制脱敏报告</button>
+        <button class="ghost" id="reset">清空记录</button>
+      </div>
+      <p class="small">报告只含设备型号、版本、设置、语种、字数、耗时和错误原因，不含正文、译文和密钥。</p>
+      <p class="small" id="dev"></p>
+    </details>
+  </div>
+</main>
+<script>
+(() => {
+  const G = window.Gx, $ = id => document.getElementById(id);
+  const LN = { ja: '日语', en: '英语', zh: '中文', ko: '韩语', fr: '法语', de: '德语', es: '西班牙语' };
+  const sup = v => v === undefined ? '' : v >= 0 ? '支持' : v === -1 ? '缺语音包' : '不支持';
+  const time = t => { const d = new Date(t); return (d.getMonth() + 1) + '-' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0'); };
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let S = {}, engSig = '', appSig = '';
+
+  // 静置或正在选择时不重建控件：只有值变了、且用户没在操作这个控件时才更新
+  const setVal = (el, v) => { if (document.activeElement !== el && el.value !== v) el.value = v; };
+  const setChk = (el, v) => { if (document.activeElement !== el && el.checked !== !!v) el.checked = !!v; };
+  const setTxt = (el, html) => { if (el.innerHTML !== html) el.innerHTML = html; };
+  const res = (el, t) => { if (!t) { el.hidden = true; return; } el.hidden = false; setTxt(el, '<span class="' + (t.ok ? 'ok' : 'bad') + '">' + (t.ok ? '' : '✗ ') + '</span>' + esc(t.msg)); };
+
+  function render() {
+    const p = S.p || {};
+    $('guide').hidden = !!p.guide;
+    setTxt($('sDef'), S.isDefault ? '<span class="ok">✓ 已是「听页 · AI 翻译朗读」</span>' : '<span class="warn">现在是「' + esc(S.defaultLabel) + '」，还不是听页</span>');
+    const ch = (S.engines || []).find(e => e.pkg === S.chosen);
+    setTxt($('sVoice'), !S.chosen ? '<span class="bad">手机里没有其他朗读引擎，无法出声</span>'
+      : esc(S.chosenLabel) + (ch && ch.zh !== undefined ? (ch.zh >= 0 ? ' <span class="ok">✓ 支持中文</span>' : ' <span class="bad">✗ ' + sup(ch.zh) + '中文</span>') : (S.probing ? ' · 检测中…' : '')));
+    const m = S.models || {};
+    setTxt($('sModels'), ['ja', 'en', 'zh'].map(l => LN[l] + (m[l] ? ' <span class="ok">✓</span>' : ' <span class="bad">✗</span>')).join('　'));
+
+    setVal($('mode'), p.mode || 'smart');
+    setVal($('lock'), p.lock || 'auto');
+    setVal($('onMissing'), p.onMissing || 'stop');
+    setChk($('rate'), p.rate); setChk($('notes'), p.notes); setChk($('wifi'), p.wifi);
+    setChk($('fish'), p.fish); setChk($('prompt'), p.prompt);
+
+    const sig = JSON.stringify((S.engines || []).map(e => [e.pkg, e.label, e.zh]));
+    const sel = $('engine');
+    if (sig !== engSig && document.activeElement !== sel) {
+      engSig = sig;
+      sel.replaceChildren(new Option('自动（优先 Google 语音引擎）', ''), ...(S.engines || []).map(e => new Option(e.label + (e.zh === undefined ? '' : e.zh >= 0 ? '（支持中文）' : e.zh === -1 ? '（缺中文语音包）' : '（不支持中文）'), e.pkg)));
+    }
+    setVal(sel, p.engine || '');
+    $('probe').disabled = !!S.probing;
+    $('probe').textContent = S.probing ? '正在检测…' : '重新检测手机里的朗读引擎';
+
+    const ms = S.mstate || {};
+    setTxt($('mList'), ['ja', 'en', 'zh'].map(l => {
+      const st = ms[l], have = m[l], busy = st && /中…/.test(st);
+      const info = st ? '<span class="' + (/失败/.test(st) ? 'bad' : 'warn') + '">' + esc(st) + '</span>' : have ? '<span class="ok">已下载</span>' : '未下载';
+      const btn = busy ? '<button class="ghost" disabled>请稍候</button>' : have ? '<button class="ghost" data-del="' + l + '">删除</button>' : '<button data-dl="' + l + '">下载</button>';
+      return '<div class="row"><span>' + LN[l] + (l === 'zh' ? '（目标语言，必需）' : '') + '<small>约 ' + S.modelMB + ' MB · ' + info + '</small></span>' + btn + '</div>';
+    }).join(''));
+    setTxt($('mFree'), '手机剩余空间：' + (S.freeMB >= 0 ? (S.freeMB / 1024).toFixed(1) + ' GB' : '未知') + (S.freeMB >= 0 && S.freeMB < 200 ? '（不足 200 MB，无法下载）' : ''));
+
+    const f = S.fish || {};
+    setTxt($('fKey'), f.hasKey ? 'Fish Key 已设置' + (f.voiceReady ? '，朗读声音已选好' : '，<span class="warn">还没选朗读声音</span>') : '<span class="warn">还没设置 Fish Key：请在听页首页「设置云端声音」里设置</span>');
+    const apps = f.apps || [];
+    const asig = JSON.stringify(apps.map(a => [a.pkg, a.on]));
+    if (asig !== appSig && !$('fApps').contains(document.activeElement)) {
+      appSig = asig;
+      $('fApps').innerHTML = apps.length ? apps.map(a => '<label class="chk"><input type="checkbox" data-app="' + esc(a.pkg) + '"' + (a.on ? ' checked' : '') + '><span>' + esc(a.label) + '<small class="small" style="display:block">' + esc(a.pkg) + '</small></span></label>').join('')
+        : '<p class="small">还没有 App 调用过听页引擎。用阅读器朗读一次后，这里会出现可勾选的 App。</p>';
+    }
+
+    const t = S.tests || {};
+    res($('tSelf'), t.self); res($('tCheck'), t.check); res($('tMt'), t.mt); res($('tVoice'), t.voice);
+    const d = S.diag || {};
+    setTxt($('dSum'), '收到请求 <b>' + (d.count || 0) + '</b> 次 · 递归拦截 ' + (d.recursion || 0) + ' 次' + (d.lastError ? '<br><span class="bad">最近错误（' + time(d.lastErrorAt) + '）：' + esc(d.lastError) + '</span>' : ''));
+    const log = (d.log || []).slice().reverse();
+    setTxt($('dLog'), log.map(r => '<div class="log"><b>#' + r.id + '</b> ' + time(r.t) + ' · ' + esc(r.appLabel || r.app) + '<br>' +
+      '语种 ' + esc(r.hint || '?') + '→' + esc(r.lang || '?') + ' · ' + r.len + ' 字' + (r.kana ? ' · 有假名' : '') + ' · ' + (r.mode === 'orig' ? '原文' : '智能') + ' · ' + esc(r.backend || '无后端') + '<br>' +
+      '翻译 ' + r.mt + ' · 合成 ' + r.synth + ' · 首声 ' + (r.first < 0 ? '—' : r.first) + ' · 总 ' + r.total + ' 毫秒 · <span class="' + (r.result === '错误' ? 'bad' : 'ok') + '">' + esc(r.result) + '</span>' +
+      (r.err ? '<br><span class="bad">' + esc(r.err) + '</span>' : '') + (r.note ? '<br><span class="warn">' + esc(r.note) + '</span>' : '') + '</div>').join(''));
+    const dv = S.device || {};
+    setTxt($('dev'), esc(dv.maker + ' ' + dv.model + ' · Android ' + dv.android + ' · 听页 ' + dv.app + ' · Play 图书 ' + (dv.books || '未安装')));
+  }
+
+  function refresh() {
+    try { S = JSON.parse(G.state() || '{}'); } catch (e) { S = {}; }
+    render();
+  }
+
+  const bind = (id, k, chk) => $(id).addEventListener('change', e => { G.set(k, chk ? (e.target.checked ? '1' : '0') : e.target.value); refresh(); });
+  bind('mode', 'mode'); bind('lock', 'lock'); bind('engine', 'engine'); bind('onMissing', 'onMissing');
+  bind('rate', 'rate', 1); bind('notes', 'notes', 1); bind('wifi', 'wifi', 1); bind('prompt', 'prompt', 1);
+  $('fish').addEventListener('change', e => {
+    if (e.target.checked && !confirm('打开后，勾选的 App 的朗读文字会上传到 Fish Audio。确定打开？')) { e.target.checked = false; return; }
+    G.set('fish', e.target.checked ? '1' : '0'); refresh();
+  });
+  $('fApps').addEventListener('change', e => { const a = e.target.dataset.app; if (a) { G.fishApp(a, e.target.checked); appSig = ''; refresh(); } });
+  $('mList').addEventListener('click', e => {
+    const dl = e.target.dataset.dl, del = e.target.dataset.del;
+    if (dl) { G.download(dl); refresh(); }
+    if (del && confirm('删除' + LN[del] + '翻译包？之后要用时需要重新下载。')) { G.remove(del); refresh(); }
+  });
+  $('guideOk').onclick = () => { G.set('guide', '1'); refresh(); };
+  $('sys').onclick = () => G.systemSettings();
+  $('try').onclick = () => { G.test('self'); refresh(); };
+  $('probe').onclick = () => { G.probe(); engSig = ''; refresh(); };
+  document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { G.test(b.dataset.t); refresh(); });
+  $('copy').onclick = () => G.copy();
+  $('reset').onclick = () => { if (confirm('清空请求记录和计数？')) { G.reset(); refresh(); } };
+
+  refresh();
+  if (location.hash === '#models') $('models').scrollIntoView();
+  setInterval(() => { if (!document.hidden) refresh(); }, 1500);
+})();
+</script>

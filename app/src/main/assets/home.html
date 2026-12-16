@@ -8,7 +8,7 @@
   body { margin: 0; background: #0e1117; color: #f3f3f5; font: 16px/1.6 system-ui, "Noto Sans CJK SC", sans-serif }
   main { max-width: 640px; margin: 0 auto; padding: 22px 16px 40px }
   .brand { display: flex; align-items: center; gap: 10px; margin: 4px 0 18px }
-  .brand svg { color: #ff9b57 }
+  .brand img { border-radius: 12px }
   h1 { font-size: 26px; margin: 0 }
   .card { background: #191d25; border: 1px solid #2b303b; border-radius: 16px; padding: 14px 16px; margin: 12px 0 }
   h2 { font-size: 16px; margin: 0 0 6px; color: #ffa464 }
@@ -58,7 +58,7 @@
 </style>
 <main>
   <div class="brand">
-    <svg width="40" height="34" viewBox="0 0 52 44" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="3.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15v19c9 0 16 3 22 6 7-4 14-6 22-6V15M10 8.5V27M18 6v22.5M26 16v17M34 6v22.5M42 8.5V27"/></g></svg>
+    <img src="logo.png" width="44" height="44" alt="" aria-hidden="true">
     <h1>听页</h1>
   </div>
 
@@ -78,6 +78,12 @@
     <h2>继续收听</h2>
     <p class="state" id="lastTitle"></p>
     <button id="last">继续上次的章节</button>
+  </div>
+
+  <div class="card">
+    <h2>全局翻译朗读（测试版）</h2>
+    <p>在 Play 图书等阅读器里点「朗读」，日文、英文书直接听中文。默认只在本机翻译和合成，不上传。</p>
+    <button class="ghost" id="global">打开全局翻译朗读</button>
   </div>
 
   <div class="card">
@@ -279,6 +285,7 @@
     }));
   }
   $('pick').onclick = () => N.pickBook();
+  $('global').onclick = () => N.openGlobal();
   $('setup').onclick = () => N.setup();
   $('open').onclick = () => {
     let u = $('url').value.trim();

@@ -1,0 +1,1 @@
+package android.os; import java.util.*; public class Bundle { final Map<String,Object> m=new HashMap<>(); public void putBoolean(String k, boolean v){m.put(k,v);} public boolean getBoolean(String k, boolean d){Object v=m.get(k); return v==null?d:(Boolean)v;} }

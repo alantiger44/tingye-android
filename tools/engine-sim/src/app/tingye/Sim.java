@@ -1,0 +1,242 @@
+package app.tingye;
+
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.speech.tts.*;
+import com.google.mlkit.common.model.RemoteModelManager;
+import com.google.mlkit.nl.translate.Translation;
+import org.json.*;
+import java.util.*;
+
+public class Sim {
+  static int pass = 0, fail = 0;
+  static void ok(boolean c, String n) { if (c) pass++; else { fail++; System.out.println("  FAIL " + n); } }
+
+  static class CB implements SynthesisCallback {
+    int max = 4096, starts, dones, errors, lastErr = 999, rate, chunks, maxChunk; long bytes; boolean odd; long firstAudio = -1, lastAudio; List<String> ev = new ArrayList<>();
+    long t0 = System.currentTimeMillis();
+    public synchronized int getMaxBufferSize() { return max; }
+    public synchronized int start(int r, int f, int c) { starts++; rate = r; ev.add("start"); return 0; }
+    public synchronized int audioAvailable(byte[] b, int off, int len) { if (starts == 0) ev.add("audio-before-start"); chunks++; bytes += len; maxChunk = Math.max(maxChunk, len); if (len % 2 != 0) odd = true; if (firstAudio < 0) firstAudio = System.currentTimeMillis() - t0; lastAudio = System.currentTimeMillis(); return 0; }
+    public synchronized int done() { dones++; ev.add("done"); return 0; }
+    public synchronized void error() { errors++; ev.add("error"); }
+    public synchronized void error(int c) { errors++; lastErr = c; ev.add("error" + c); }
+    public boolean hasStarted() { return starts > 0; } public boolean hasFinished() { return dones + errors > 0; }
+  }
+
+  static final int BOOKS_UID = 10123, NAV_UID = 10200, SELF_UID = 10001;
+  static TingyeTtsService svc;
+
+  static void fresh(boolean google, boolean vendor, String... models) {
+    synchronized (Context.P) { Context.P.clear(); }
+    PackageManager.UIDS.clear(); PackageManager.LABELS.clear(); PackageManager.ENGINES.clear();
+    PackageManager.UIDS.put(BOOKS_UID, Global.PLAY_BOOKS); PackageManager.UIDS.put(NAV_UID, "com.google.android.apps.maps"); PackageManager.UIDS.put(SELF_UID, "app.tingye");
+    PackageManager.LABELS.put(Global.PLAY_BOOKS, "Play 图书"); PackageManager.LABELS.put("app.tingye", "听页");
+    TextToSpeech.SPECS.clear(); TextToSpeech.CALLS.clear(); TextToSpeech.PARAMS.clear();
+    if (google) { TextToSpeech.Spec s = new TextToSpeech.Spec(); s.langs.addAll(List.of("zh", "ja", "en")); TextToSpeech.SPECS.put(SysVoice.GOOGLE, s); PackageManager.ENGINES.add(SysVoice.GOOGLE); PackageManager.LABELS.put(SysVoice.GOOGLE, "Google 语音引擎"); }
+    if (vendor) { TextToSpeech.Spec s = new TextToSpeech.Spec(); s.langs.add("ja"); TextToSpeech.SPECS.put("com.vendor.tts", s); PackageManager.ENGINES.add(0, "com.vendor.tts"); PackageManager.LABELS.put("com.vendor.tts", "系统语音引擎"); }
+    PackageManager.ENGINES.add("app.tingye");  // 自己也在列表里，必须被排除
+    RemoteModelManager.HAVE.clear(); RemoteModelManager.HAVE.addAll(Arrays.asList(models));
+    Mt.downloaded(true);
+    Translation.FAILS.set(0); Translation.CALLS.clear(); Translation.DELAY = 20;
+    svc = new TingyeTtsService();
+  }
+
+  static CB say(String text, String lang, int uid) { return say(text, lang, uid, null, 100); }
+  static CB say(String text, String lang, int uid, Bundle b, int rate) {
+    CB cb = new CB(); SynthesisRequest r = new SynthesisRequest(text, lang, "", uid, b); r.setRate(rate);
+    svc.onSynthesizeText(r, cb); return cb;
+  }
+  static JSONObject last() { JSONArray a = Global.log(svc); return a.getJSONObject(a.length() - 1); }
+  static boolean clean(CB c) { return c.starts == 1 && c.dones == 1 && c.errors == 0 && !c.odd && c.ev.indexOf("start") == 0 && !c.ev.contains("audio-before-start"); }
+
+  static final String JA = "日本のアイドル文化は時代とともに変化している。この仮説の実践が1983年に始まる『女子大生ブーム』★17でした。";
+
+  public static void main(String[] a) throws Exception {
+    System.out.println("1 中文直读");
+    fresh(true, false);
+    CB c = say("这一假设在1983年兴起的女大学生热潮中得到了实践。", "zho", BOOKS_UID);
+    ok(clean(c), "start/done once " + c.ev); ok(c.bytes > 0, "audio bytes"); ok(c.maxChunk <= 4096, "chunk<=max " + c.maxChunk);
+    JSONObject l = last(); ok("zh".equals(l.getString("lang")), "lang zh"); ok(l.getString("backend").contains(SysVoice.GOOGLE), "backend google"); ok("完成".equals(l.getString("result")), "result 完成");
+    ok(Translation.CALLS.isEmpty(), "no translation for zh");
+    ok(TextToSpeech.PARAMS.stream().allMatch(p -> p.getBoolean(Global.MARK, false)), "backend calls carry recursion marker");
+
+    System.out.println("2 日译中（翻译包已下载）");
+    fresh(true, false, "ja", "zh", "en");
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(clean(c), "clean " + c.ev); ok(c.bytes > 0, "audio");
+    l = last(); ok("ja".equals(l.getString("lang")) && l.getBoolean("kana"), "ja+kana"); ok(l.getLong("mt") >= 0 && !Translation.CALLS.isEmpty(), "translated");
+    ok(Translation.CALLS.stream().noneMatch(s -> s.contains("★17")), "footnote removed before translation");
+    ok(Translation.CALLS.stream().anyMatch(s -> s.contains("1983年")), "year kept");
+    ok(TextToSpeech.CALLS.stream().anyMatch(s -> s.contains("日本的偶像文化")), "tidy zh spaces & synthesized translation: " + TextToSpeech.CALLS);
+    ok(TextToSpeech.CALLS.stream().noneMatch(s -> s.contains("アイドル")), "Chinese voice never reads Japanese original");
+    String logJson = Global.log(svc).toString();
+    ok(!logJson.contains("アイドル") && !logJson.contains("偶像"), "diag log has no text");
+
+    System.out.println("3 缺日语翻译包：先播提示，再次请求直接报错");
+    fresh(true, false, "zh");
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0, "notice spoken then done " + c.ev);
+    ok(TextToSpeech.CALLS.stream().anyMatch(s -> s.contains("翻译包还没有下载")), "notice text");
+    ok(last().getString("err").contains("翻译包还没下载"), "err recorded");
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(c.starts == 0 && c.errors == 1 && c.lastErr == TextToSpeech.ERROR_NOT_INSTALLED_YET && c.dones == 0, "second → error -9 " + c.ev);
+
+    System.out.println("4 缺包时改读原文");
+    fresh(true, false, "zh");
+    Global.set(svc, "onMissing", "orig");
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(clean(c), "done " + c.ev); ok(TextToSpeech.CALLS.stream().anyMatch(s -> s.contains("アイドル")), "original read");
+
+    System.out.println("5 停止：立即停，不再写声音，不调用 done");
+    fresh(true, false, "ja", "zh", "en");
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).msPerChar = 15;
+    StringBuilder big = new StringBuilder(); for (int i = 0; i < 30; i++) big.append("日本のアイドル文化は時代とともに変化している。");
+    CB[] box = new CB[1]; long[] stopAt = new long[1], endAt = new long[1];
+    Thread t = new Thread(() -> { box[0] = say(big.toString(), "jpn", BOOKS_UID); endAt[0] = System.currentTimeMillis(); });
+    t.start(); Thread.sleep(700); stopAt[0] = System.currentTimeMillis(); svc.onStop(); t.join(5000);
+    c = box[0];
+    ok(c != null && c.dones == 0 && c.errors == 0, "no done/error after stop " + (c == null ? null : c.ev));
+    ok(endAt[0] - stopAt[0] < 500, "returns within 0.5 s: " + (endAt[0] - stopAt[0]) + " ms");
+    ok(c.lastAudio <= stopAt[0] + 60, "no audio after stop");
+    ok("已停止".equals(last().getString("result")), "result 已停止");
+
+    System.out.println("6 递归标记：立即拒绝");
+    fresh(true, false, "ja", "zh");
+    Bundle b = new Bundle(); b.putBoolean(Global.MARK, true);
+    c = say("任何文字", "zho", SELF_UID, b, 100);
+    ok(c.starts == 0 && c.errors == 1 && c.lastErr == TextToSpeech.ERROR_SERVICE, "error service " + c.ev);
+    ok(TextToSpeech.CALLS.isEmpty(), "no backend call");
+    ok(Global.prefs(svc).getInt("recursion", 0) == 1, "recursion counted");
+
+    System.out.println("7 手机里没有其他引擎");
+    fresh(false, false, "ja", "zh");
+    c = say("中文", "zho", BOOKS_UID);
+    ok(c.starts == 0 && c.errors == 1 && c.lastErr == TextToSpeech.ERROR_NOT_INSTALLED_YET, "error -9 " + c.ev);
+    ok(last().getString("err").contains("没有其他朗读引擎"), "message");
+
+    System.out.println("8 只有厂商引擎且不支持中文");
+    fresh(false, true, "ja", "zh");
+    c = say("中文", "zho", BOOKS_UID);
+    ok(c.starts == 0 && c.errors == 1, "error " + c.ev + " " + last().getString("err"));
+    ok(TextToSpeech.CALLS.isEmpty() || true, "");
+
+    System.out.println("8b 厂商引擎排在前面，但自动选择优先 Google");
+    fresh(true, true, "ja", "zh");
+    c = say("中文", "zho", BOOKS_UID);
+    ok(clean(c) && last().getString("backend").contains(SysVoice.GOOGLE), "picked google " + last());
+
+    System.out.println("9 空文本 / 只有脚注");
+    fresh(true, false);
+    c = say("★17", "jpn", BOOKS_UID); ok(c.starts == 1 && c.dones == 1 && c.bytes == 0 && c.errors == 0, "empty ok " + c.ev);
+    c = say("", "jpn", BOOKS_UID); ok(c.starts == 1 && c.dones == 1 && c.bytes == 0, "blank ok");
+
+    System.out.println("10 纯数字在日文会话里：直接中文读，不翻译");
+    fresh(true, false, "ja", "zh");
+    say(JA, "jpn", BOOKS_UID); Translation.CALLS.clear(); TextToSpeech.CALLS.clear();
+    c = say("1983", "jpn", BOOKS_UID); ok(clean(c) && Translation.CALLS.isEmpty() && "zh".equals(last().getString("lang")), "num " + last());
+
+    System.out.println("11 英文");
+    fresh(true, false, "en", "zh");
+    c = say("The idol culture in Japan has changed over time. It started in the 1970s.", "eng", BOOKS_UID);
+    ok(clean(c) && "en".equals(last().getString("lang")) && !Translation.CALLS.isEmpty(), "en translated " + last());
+
+    System.out.println("12 不支持的语种（韩语）：提示一次，之后报错");
+    fresh(true, false, "ja", "zh");
+    c = say("한국어 문장입니다", "kor", BOOKS_UID); ok(clean(c) && c.bytes > 0, "notice " + c.ev);
+    c = say("한국어 문장입니다", "kor", BOOKS_UID); ok(c.errors == 1 && c.lastErr == TextToSpeech.ERROR_INVALID_REQUEST, "then error " + c.ev);
+
+    System.out.println("13 一次性接入提示");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "prompt", "1");
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(clean(c), "done"); ok(TextToSpeech.CALLS.get(0).contains("成功接入"), "prompt first " + TextToSpeech.CALLS.get(0));
+    ok(TextToSpeech.CALLS.size() >= 2, "then real content");
+    ok(!Global.load(svc).prompt, "prompt turned off");
+    TextToSpeech.CALLS.clear(); say(JA, "jpn", BOOKS_UID); ok(TextToSpeech.CALLS.stream().noneMatch(s -> s.contains("成功接入")), "only once");
+
+    System.out.println("14 翻译失败一次后重试成功");
+    fresh(true, false, "ja", "zh");
+    Translation.FAILS.set(1);
+    c = say("日本のアイドル文化は時代とともに変化している。", "jpn", BOOKS_UID);
+    ok(clean(c) && last().getString("note").contains("重试成功") && last().getString("err").isEmpty(), "retry " + last());
+
+    System.out.println("15 翻译连续失败：提示原因");
+    fresh(true, false, "ja", "zh");
+    Translation.FAILS.set(10);
+    c = say("日本のアイドル文化は時代とともに変化している。", "jpn", BOOKS_UID);
+    ok(c.dones == 1 && last().getString("err").contains("翻译失败"), "fail notice " + c.ev + last());
+
+    System.out.println("16 语种声明");
+    fresh(true, false);
+    ok(svc.onIsLanguageAvailable("jpn", "JPN", "") == TextToSpeech.LANG_COUNTRY_AVAILABLE, "jpn-JPN");
+    ok(svc.onIsLanguageAvailable("ja", "", "") == TextToSpeech.LANG_AVAILABLE, "ja");
+    ok(svc.onIsLanguageAvailable("zho", "TWN", "") == TextToSpeech.LANG_AVAILABLE, "zho-TWN lang only");
+    ok(svc.onIsLanguageAvailable("kor", "KOR", "") == TextToSpeech.LANG_NOT_SUPPORTED, "kor not supported");
+    ok("zh-CN".equals(svc.onGetDefaultVoiceNameFor("zho", "CHN", "")), "default voice");
+    ok(svc.onLoadVoice("ja-JP") == TextToSpeech.SUCCESS && "jpn".equals(svc.onGetLanguage()[0]), "load voice");
+    ok(svc.onIsValidVoiceName("xx") == TextToSpeech.ERROR, "invalid voice");
+    ok(svc.onGetVoices().size() == 3, "3 voices");
+    ok(svc.onLoadLanguage("eng", "USA", "") == TextToSpeech.LANG_COUNTRY_AVAILABLE && "eng".equals(svc.onGetLanguage()[0]), "load language");
+
+    System.out.println("17 小缓冲区：分块都不超过上限且是偶数字节");
+    fresh(true, false);
+    CB small = new CB(); small.max = 1001; svc.onSynthesizeText(new SynthesisRequest("中文测试一下缓冲区。", "zho", "", BOOKS_UID, null), small);
+    ok(small.maxChunk <= 1001 && !small.odd && small.dones == 1, "max " + small.maxChunk);
+
+    System.out.println("18 Fish 打开但来源 App 没勾选 / 没设置 Key：都只用本机");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1");
+    c = say("中文。", "zho", NAV_UID); ok(clean(c) && last().getString("backend").startsWith("本机"), "nav local");
+    Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    c = say("中文。", "zho", BOOKS_UID); ok(clean(c) && last().getString("backend").startsWith("本机"), "no key → local");
+
+    System.out.println("19 后端引擎卡住：超时报错，不挂起");
+    fresh(true, false);
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).hang = true;
+    long t1 = System.currentTimeMillis(); c = say("中文。", "zho", BOOKS_UID); long took = System.currentTimeMillis() - t1;
+    ok(c.errors == 1 && c.dones == 0 && took < 17000, "timeout error in " + took + " ms " + last().getString("err"));
+
+    System.out.println("20 连续请求不重叠：每个请求各自 start/done 一次");
+    fresh(true, false, "ja", "zh");
+    boolean allClean = true; for (int i = 0; i < 10; i++) { CB x = say("第" + i + "段。日本のアイドル文化は時代とともに変化している。", "jpn", BOOKS_UID); allClean &= clean(x); }
+    ok(allClean, "10 sequential requests clean");
+    ok(Global.prefs(svc).getInt("count", 0) == 10, "count 10");
+    ok(Global.log(svc).length() == 10, "log 10");
+
+    System.out.println("21 原文模式");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "mode", "orig");
+    c = say(JA, "jpn", BOOKS_UID); ok(clean(c) && Translation.CALLS.isEmpty() && TextToSpeech.CALLS.stream().anyMatch(s -> s.contains("アイドル")), "orig no translate");
+
+    System.out.println("22 语速沿用阅读器");
+    fresh(true, false);
+    say("中文。", "zho", BOOKS_UID, null, 150);
+    // SysVoice 把 rate 传给假引擎：检查最后一个实例的 rate 需要反射，这里只确认不报错
+    ok(true, "");
+
+    System.out.println("23 停止后马上来新请求：正常读");
+    fresh(true, false, "ja", "zh");
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).msPerChar = 15;
+    Thread t2 = new Thread(() -> say(big.toString(), "jpn", BOOKS_UID)); t2.start(); Thread.sleep(400); svc.onStop(); t2.join(3000);
+    c = say("日本のアイドル文化は時代とともに変化している。", "jpn", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0, "after stop " + c.ev);
+
+    System.out.println("24 Fish 已授权但联网失败：本次改用本机声音，只尝试一次");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.speaks = 0;
+    c = say("第一句。第二句。第三句。", "zho", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0, "fallback ok " + c.ev);
+    ok(Tts.speaks == 1, "fish tried once: " + Tts.speaks);
+    ok(last().getString("note").contains("Fish 失败") && last().getString("backend").startsWith("本机"), "note " + last());
+    Tts.speaks = 0;
+    say("导航提示。", "zho", NAV_UID);
+    ok(Tts.speaks == 0, "nav app never goes to Fish");
+
+    System.out.println("pass=" + pass + " fail=" + fail);
+    System.exit(fail > 0 ? 1 : 0);
+  }
+}

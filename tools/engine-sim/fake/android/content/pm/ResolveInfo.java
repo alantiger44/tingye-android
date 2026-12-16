@@ -1,0 +1,1 @@
+package android.content.pm; public class ResolveInfo { public ServiceInfo serviceInfo; public CharSequence loadLabel(PackageManager pm){ String l=PackageManager.LABELS.get(serviceInfo.packageName); return l==null?serviceInfo.packageName:l; } }
