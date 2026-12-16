@@ -109,7 +109,7 @@
   <div class="card">
     <details id="fishBox">
       <summary>云端声音 Fish（高级，默认关闭）</summary>
-      <p>打开后，<b>勾选的 App</b> 的朗读文字会上传到 Fish Audio 合成（只用免费模型，不花钱）。没勾选的 App 仍然只在本机处理。Fish 失败或断网时，自动改用本机声音。</p>
+      <p>打开后，<b>勾选的 App</b> 的朗读文字会上传到 Fish Audio 合成（只用免费模型 s3-pro-free，Fish 官方标价 0 元，有合理使用限制；收费规则以 Fish 官网为准）。没勾选的 App 仍然只在本机处理。Fish 失败或断网时，自动改用本机声音。</p>
       <p class="small" id="fKey"></p>
       <label class="chk"><input type="checkbox" id="fish"><span>允许使用 Fish 云端声音</span></label>
       <div id="fApps"></div>
@@ -243,6 +243,13 @@
 
   refresh();
   if (location.hash === '#models') $('models').scrollIntoView();
-  setInterval(() => { if (!document.hidden) refresh(); }, 1500);
+  // 定时刷新状态（下载进度、测试结果）。正在选下拉框、刚点过控件的 3 秒内不刷新，菜单不会被打断或重置
+  let busyUntil = 0;
+  document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('select,input,button,label')) busyUntil = Date.now() + 3000; }, true);
+  setInterval(() => {
+    const a = document.activeElement;
+    if (document.hidden || Date.now() < busyUntil || (a && a.tagName === 'SELECT')) return;
+    refresh();
+  }, 1500);
 })();
 </script>

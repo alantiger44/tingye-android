@@ -55,7 +55,7 @@ final class Tts {
 
     static String voice(Context c) { return prefs(c).getString("voice", ""); }
 
-    /** 只用免费模型，不会扣费 */
+    /** 只用免费模型 s3-pro-free（Fish 官方标价 0 元，有合理使用限制） */
     static String model(Context c) { return FREE; }
 
     static boolean isId(String s) { return s != null && s.matches("[0-9a-f]{32}"); }
@@ -149,7 +149,7 @@ final class Tts {
 
     static String reason(int code, String detail, boolean free) {
         if (code == 401) return "Fish Audio 的 Key 无效，请在首页重新设置";
-        if (code == 402) return "免费额度暂时不可用，请稍后再试（听页只用免费模型，不会扣费）";
+        if (code == 402) return "免费额度暂时不可用，请稍后再试（听页只用免费模型）";
         if (code == 403) return "这个 Key 没有权限（创建时请勾选 tts:write）";
         if (code == 404) return "云端找不到这个声音（可能被作者删除了），请在首页换一个声音";
         if (code == 429) return "请求太频繁，请稍后再试";

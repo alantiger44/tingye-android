@@ -36,4 +36,4 @@ PDF 文字提取使用 Mozilla 的 pdf.js（Apache-2.0，见 app/src/main/assets
 ## 说明
 
 - 朗读的文字会发送到 Fish Audio 合成；Key 只保存在手机上，不在代码里
-- 只使用免费模型（s3-pro-free），不会扣费，高峰期可能排队
+- 只使用免费模型（s3-pro-free，Fish 官方标价 0 元，有合理使用限制），高峰期可能排队

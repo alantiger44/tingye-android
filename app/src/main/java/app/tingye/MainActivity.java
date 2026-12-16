@@ -388,7 +388,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         box.setPadding(pad, pad / 2, pad, 0);
         TextView msg = new TextView(this);
         msg.setText("1. 在 fish.audio 注册并登录\n2. 打开 API Keys 页面，新建一个 Key 并复制\n3. 粘贴到下面\n\n"
-                + "听页一律使用免费模型，不会扣费（高峰期可能排队）。"
+                + "听页一律使用免费模型 s3-pro-free（Fish 官方标价 0 元，有合理使用限制，高峰期可能排队）。"
                 + "「复刻平静男声」会用内置样音在你的账号里复刻一个私有声音；"
                 + "「只保存 Key」则直接用声音库里的公共声音。朗读的文字会发送到 Fish Audio 合成。");
         msg.setTextSize(14);
