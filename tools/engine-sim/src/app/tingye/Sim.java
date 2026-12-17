@@ -303,11 +303,13 @@ public class Sim {
     fresh(true, false, "ja", "zh");
     Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
     svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
-    Tts.mode = "failSecond"; Tts.speaks = 0; Tts.TEXTS.clear();
-    StringBuilder longZh = new StringBuilder(); for (int i = 1; i <= 12; i++) longZh.append("这是第").append(i).append("句比较长的中文内容，用来分成好几段。");
+    Tts.mode = "failSecond"; Tts.speaks = 0; Tts.TEXTS.clear(); Tts.OK.clear();
+    StringBuilder longZh = new StringBuilder(); for (int i = 1; i <= 12; i++) longZh.append("这是第").append(i).append("句比较长的中文内容用来分成好几段。");   // 没有逗号：第一句不切开，按顺序合成
     c = say(longZh.toString(), "zho", BOOKS_UID);
-    String firstFish = Tts.TEXTS.isEmpty() ? "" : Tts.TEXTS.get(0);
-    boolean replay = TextToSpeech.CALLS.stream().anyMatch(x -> x.contains(firstFish));
+    // 云端成功的段不能再用本机读一遍（不重播、不叠播）
+    final List<String> fishOk = new ArrayList<>(Tts.OK);
+    String firstFish = fishOk.isEmpty() ? "" : fishOk.get(0);
+    boolean replay = TextToSpeech.CALLS.stream().anyMatch(x -> fishOk.stream().anyMatch(f -> x.endsWith("|" + f)));
     ok(clean(c) && c.bytes > 0 && !firstFish.isEmpty() && !replay && Tts.speaks <= 3, "mid fail: speaks " + Tts.speaks + " local " + TextToSpeech.CALLS.size() + " replay " + replay);
     ok(last().getString("note").contains("已切换到本机中文声音"), "note " + last());
 
@@ -405,6 +407,65 @@ public class Sim {
     ok(TingyeTtsService.recent().length() == 20 && TingyeTtsService.recent().getJSONObject(19).getString("src").equals("原文24"), "ring 20");
     TingyeTtsService.clearRecent();
     ok(TingyeTtsService.recent().length() == 0, "cleared");
+
+    System.out.println("41 中文引擎第一次连不上（小米后台限制）：自动重连成功，这次照常读完");
+    fresh(true, false, "ja", "zh");
+    TingyeTtsService.RETRY_WAIT = new long[]{50, 100};
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).failInits.set(1);
+    c = say("这一句是中文。", "zho", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0 && last().getString("note").contains("重连成功"), "reconnect " + last());
+    c = say("下一句也是中文。", "zho", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0, "next ok");
+
+    System.out.println("42 连不上的引擎不再留着复用：上一次失败后，下一次请求重新连接");
+    fresh(true, false, "ja", "zh");
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).failInits.set(3);   // 这次请求（1 次 + 重连 2 次）都失败
+    c = say("第一句。", "zho", BOOKS_UID);
+    ok(c.errors == 1 && last().getString("err").contains("自启动"), "fail with hint " + last().getString("err"));
+    c = say("第二句。", "zho", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0, "recovered on next request " + last());
+
+    System.out.println("43 一直连不上：换手机里别的中文引擎");
+    fresh(true, true, "ja", "zh");
+    TextToSpeech.SPECS.get("com.vendor.tts").langs.add("zh");
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).failInits.set(10);
+    c = say("换个引擎读。", "zho", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0 && last().getString("backend").contains("com.vendor.tts") && last().getString("note").contains("改用"), "fallback engine " + last());
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).failInits.set(0);
+
+    System.out.println("44 空请求（Google 图书开始朗读前发的）：顺手提前连好中文引擎");
+    fresh(true, false, "ja", "zh");
+    int made = TextToSpeech.CREATED.get();
+    c = say("", "zho", BOOKS_UID);
+    Thread.sleep(200);
+    ok(c.dones == 1 && TextToSpeech.CREATED.get() > made, "warmed " + (TextToSpeech.CREATED.get() - made));
+    int made2 = TextToSpeech.CREATED.get();
+    c = say("马上就能读。", "zho", BOOKS_UID);
+    ok(clean(c) && TextToSpeech.CREATED.get() == made2, "reused warm engine");
+    TingyeTtsService.RETRY_WAIT = new long[]{300, 1000};
+
+    System.out.println("45 云端声音：第一句在逗号处切开，前半句先出声，后半句同时在合成");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.mode = "ok"; Tts.delayMs = 300; Tts.speaks = 0; Tts.TEXTS.clear();
+    c = say("在宫藤官九郎堪称其个人偶像观的作品中，他选定小泉今日子饰演主人公的亲生母亲，并将另一个角色托付给药师丸博子。", "zho", BOOKS_UID);
+    // 两半同时提交，记录顺序不一定；检查切出来的前半句
+    ok(clean(c) && c.bytes > 0 && Tts.TEXTS.size() >= 2 && Tts.TEXTS.contains("在宫藤官九郎堪称其个人偶像观的作品中，"), "head split: " + Tts.TEXTS);
+    String all = String.join("", Tts.TEXTS);
+    ok(all.contains("在宫藤官九郎") && all.contains("药师丸博子"), "nothing lost");
+    ok(c.firstAudio >= 0 && c.firstAudio < 650, "first audio after head only: " + c.firstAudio + " ms");
+    Tts.mode = "fail"; Tts.delayMs = 0;
+
+    System.out.println("46 第一句切开后云端失败：两半都改用本机读，各读一次，不卡住");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.mode = "fail"; Tts.delayMs = 100; Tts.speaks = 0;
+    c = say("在宫藤官九郎堪称其个人偶像观的作品中，他选定小泉今日子饰演主人公的亲生母亲。", "zho", BOOKS_UID);
+    long heads = TextToSpeech.CALLS.stream().filter(x -> x.endsWith("在宫藤官九郎堪称其个人偶像观的作品中，")).count();
+    ok(clean(c) && c.bytes > 0 && heads == 1 && Tts.speaks <= 2 && last().getString("note").contains("已切换到本机中文声音"), "split + fail: heads " + heads + " speaks " + Tts.speaks + " " + TextToSpeech.CALLS);
+    Tts.delayMs = 0;
 
     System.out.println("pass=" + pass + " fail=" + fail);
     System.exit(fail > 0 ? 1 : 0);

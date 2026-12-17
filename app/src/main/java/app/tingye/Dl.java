@@ -103,7 +103,7 @@ final class Dl {
             case "key":
                 return "DeepL Key 无效或已停用，请在 DeepL 官网的 API Keys 页面检查。";
             case "quota":
-                return "DeepL 本月免费额度已用完，下个月自动恢复；这段时间改用本机翻译。";
+                return "DeepL 额度已用完（API Free 下个月恢复；Developer 方案用完不重置），这段时间改用本机翻译。";
             case "rate":
                 return "DeepL 请求太频繁，请稍后重试。";
             case "server":

@@ -64,7 +64,13 @@ final class SysVoice {
      * 都没有返回空。
      */
     static String pick(Context c, String pref) {
-        List<String[]> list = engines(c);
+        return pick(c, pref, java.util.Collections.emptySet());
+    }
+
+    /** 同上，但跳过 skip 里的引擎（连不上的引擎换下一个） */
+    static String pick(Context c, String pref, java.util.Set<String> skip) {
+        List<String[]> list = new ArrayList<>();
+        for (String[] e : engines(c)) if (!skip.contains(e[0])) list.add(e);
         if (pref != null && !pref.isEmpty()) {
             for (String[] e : list) if (e[0].equals(pref)) return pref;
         }
@@ -126,6 +132,11 @@ final class SysVoice {
         codes.put(id, code);
         CountDownLatch l = wait.get(id);
         if (l != null) l.countDown();
+    }
+
+    /** 已经知道连接失败了（初始化结束但不成功） */
+    boolean failed() {
+        return inited.getCount() == 0 && initStatus != TextToSpeech.SUCCESS;
     }
 
     boolean ready(long ms) {

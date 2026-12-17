@@ -7,15 +7,18 @@ public class TextToSpeech {
   public static final int ERROR_SYNTHESIS=-3, ERROR_SERVICE=-4, ERROR_OUTPUT=-5, ERROR_NETWORK=-6, ERROR_NETWORK_TIMEOUT=-7, ERROR_INVALID_REQUEST=-8, ERROR_NOT_INSTALLED_YET=-9;
   public interface OnInitListener { void onInit(int status); }
   public static class Engine { public static final String INTENT_ACTION_TTS_SERVICE="android.intent.action.TTS_SERVICE"; }
-  public static class Spec { public Set<String> langs = new HashSet<>(); public long msPerChar = 2; public long base = 30; public int rate = 24000; public boolean hang; }
+  public static class Spec { public Set<String> langs = new HashSet<>(); public long msPerChar = 2; public long base = 30; public int rate = 24000; public boolean hang; public final java.util.concurrent.atomic.AtomicInteger failInits = new java.util.concurrent.atomic.AtomicInteger(); }
   public static final Map<String, Spec> SPECS = new ConcurrentHashMap<>();
   public static final List<String> CALLS = Collections.synchronizedList(new ArrayList<>());   // 记录合成过的文字（测试用）
   public static final List<android.os.Bundle> PARAMS = Collections.synchronizedList(new ArrayList<>());
   public static final List<String> EVENTS = Collections.synchronizedList(new ArrayList<>());
   public static volatile float LAST_RATE = 1;
+  public static final java.util.concurrent.atomic.AtomicInteger CREATED = new java.util.concurrent.atomic.AtomicInteger();
   final String pkg; final Spec spec; UtteranceProgressListener l; volatile boolean stop; float rate=1;
-  public TextToSpeech(android.content.Context c, OnInitListener li, String engine){ pkg=engine; spec=SPECS.get(engine);
-    new Thread(() -> { try{Thread.sleep(10);}catch(Exception e){} li.onInit(spec==null?ERROR:SUCCESS); }).start(); }
+  public TextToSpeech(android.content.Context c, OnInitListener li, String engine){ pkg=engine; spec=SPECS.get(engine); CREATED.incrementAndGet();
+    // 模拟小米等手机：后台连别的 App 的引擎偶尔会被拒绝（failInits 次）
+    final boolean refuse = spec != null && spec.failInits.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0;
+    new Thread(() -> { try{Thread.sleep(10);}catch(Exception e){} li.onInit(spec==null||refuse?ERROR:SUCCESS); }).start(); }
   public void setOnUtteranceProgressListener(UtteranceProgressListener l){ this.l=l; }
   public int isLanguageAvailable(Locale loc){ return spec!=null && spec.langs.contains(loc.getLanguage()) ? LANG_COUNTRY_AVAILABLE : LANG_NOT_SUPPORTED; }
   public int setLanguage(Locale loc){ return isLanguageAvailable(loc); }

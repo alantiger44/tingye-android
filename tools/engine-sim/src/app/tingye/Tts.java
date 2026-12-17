@@ -8,6 +8,8 @@ final class Tts {
   static volatile String mode = "fail";
   static volatile long delayMs = 0;
   static final java.util.List<String> TEXTS = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+  /** 云端成功返回声音的文字 */
+  static final java.util.List<String> OK = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
   static String key(Context c) { return c.getSharedPreferences("tingye", 0).getString("key", ""); }
   static String model(Context c) { return FREE; }
   static String cur(Context c) { return "v"; }
@@ -17,6 +19,7 @@ final class Tts {
     int n; synchronized (Tts.class) { n = ++speaks; } TEXTS.add(text);
     if (delayMs > 0) try { Thread.sleep(delayMs); } catch (InterruptedException e) { throw new IOException("模拟：被中断"); }
     if ("fail".equals(mode) || ("failSecond".equals(mode) && n >= 2)) throw new IOException("模拟：网络不可用");
+    OK.add(text);
     return wav(text.length() * 2205);
   }
   /** 22050 Hz 单声道 16 位 WAV */

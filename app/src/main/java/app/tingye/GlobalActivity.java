@@ -262,7 +262,7 @@ public class GlobalActivity extends Activity {
         return new JSONObject()
                 .put("maker", Build.MANUFACTURER).put("model", Build.MODEL)
                 .put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
-                .put("app", Global.version(this, getPackageName())).put("code", code).put("stage", "V6 Alpha 4")
+                .put("app", Global.version(this, getPackageName())).put("code", code).put("stage", "V6 Alpha 5")
                 .put("books", Global.version(this, Global.PLAY_BOOKS));
     }
 
@@ -809,7 +809,7 @@ public class GlobalActivity extends Activity {
         b.append('\n');
         JSONObject dls = s.getJSONObject("dl");
         b.append("DeepL 云端翻译：").append(dls.optBoolean("connected") ? "已连接（免费版，Key " + Keys.DEEPL.storage(this) + "）" : "未连接")
-                .append(dls.optLong("limit") > 0 ? "；本月已用 " + dls.optLong("used") + " / " + dls.optLong("limit") + " 字" : "")
+                .append(dls.optLong("limit") > 0 ? "；已用 " + dls.optLong("used") + " / 上限 " + dls.optLong("limit") + " 字" : "")
                 .append(dls.optString("paused").isEmpty() ? "" : "；暂停中：" + dls.optString("paused")).append("；允许的 App：");
         JSONArray dap = dls.getJSONArray("apps");
         for (int i = 0; i < dap.length(); i++) if (dap.getJSONObject(i).optBoolean("on")) b.append(dap.getJSONObject(i).optString("pkg")).append(' ');

@@ -101,6 +101,11 @@ public class TingyeTtsService extends TextToSpeechService {
     public void onCreate() {
         super.onCreate();
         Crash.install(this);
+        // 提前连好中文声音引擎，第一句不用等
+        try {
+            warm(Global.load(this).engine);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -270,6 +275,8 @@ public class TingyeTtsService extends TextToSpeechService {
     private static final class Piece {
         final String text;
         final Locale loc;
+        /** 云端合成时马上提交（第一句切开后的后半句，和前半句同时合成，接得上） */
+        boolean eager;
 
         Piece(String text, Locale loc) {
             this.text = text;
@@ -488,7 +495,7 @@ public class TingyeTtsService extends TextToSpeechService {
             Pending p = new Pending();
             p.piece = pc;
             if (fish && Locale.SIMPLIFIED_CHINESE.equals(pc.loc)) {
-                if (fishOk || !fishTried) submitFish(p);
+                if (fishOk || !fishTried || pc.eager) submitFish(p);
                 else p.deferred = true;
                 fishTried = true;
                 out.r.chunks++;
@@ -507,6 +514,11 @@ public class TingyeTtsService extends TextToSpeechService {
 
         private void local(Pending p, boolean count) throws IOException {
             p.voice = backend(enginePref);
+            String bn = backendNote;
+            if (!bn.isEmpty()) {
+                backendNote = "";
+                out.r.note = out.r.note.isEmpty() ? bn : out.r.note + "；" + bn;
+            }
             p.job = p.voice.start(p.piece.text, p.piece.loc, rate, pitch, getCacheDir());
             out.r.backend = "本机：" + p.voice.pkg;
             if (count) out.r.chunks++;
@@ -599,16 +611,68 @@ public class TingyeTtsService extends TextToSpeechService {
         }
     }
 
-    private SysVoice backend(String pref) throws IOException {
-        String pkg = SysVoice.pick(this, pref);
-        if (pkg.isEmpty()) throw new IOException("未找到可用的中文朗读声音：手机里没有其他朗读引擎，请安装“Google 语音识别和语音合成”");
-        SysVoice v = voice;
-        if (v == null || !v.pkg.equals(pkg)) {
-            if (v != null) v.close();
-            v = new SysVoice(this, pkg);
-            voice = v;
+    /** 重连等待：第一次失败后等 0.3 秒，第二次等 1 秒 */
+    static long[] RETRY_WAIT = {300, 1000};
+    /** 最近一次连接中文引擎时的情况（重连过、换过引擎），写进这次请求的备注 */
+    private volatile String backendNote = "";
+
+    /**
+     * 连接中文声音引擎。连不上时（小米等手机后台连别的 App 偶尔会被拒绝）：自动重连 2 次；
+     * 还不行就换手机里别的中文引擎。连接失败的实例不再留着复用。
+     */
+    private synchronized SysVoice backend(String pref) throws IOException {
+        java.util.Set<String> bad = new java.util.HashSet<>();
+        String first = "";
+        int tries = 0;
+        while (true) {
+            String pkg = SysVoice.pick(this, pref, bad);
+            if (pkg.isEmpty()) {
+                if (first.isEmpty()) throw new IOException("未找到可用的中文朗读声音：手机里没有其他朗读引擎，请安装“Google 语音识别和语音合成”");
+                throw new IOException("中文声音引擎没有响应（" + first + "），已自动重连 " + RETRY_WAIT.length + " 次。小米等手机请在 设置 → 应用 → 听页 打开「自启动」，省电策略选「无限制」，然后再试");
+            }
+            if (first.isEmpty()) first = pkg;
+            SysVoice v = voice;
+            if (v != null && (!v.pkg.equals(pkg) || v.failed())) {
+                v.close();
+                v = null;
+                voice = null;
+            }
+            if (v == null) {
+                v = new SysVoice(this, pkg);
+                voice = v;
+            }
+            if (v.ready(6000)) {
+                if (tries > 0) backendNote = pkg.equals(first) ? "中文声音引擎第一次没连上，已自动重连成功" : "中文声音引擎（" + first + "）连不上，已改用 " + pkg;
+                return v;
+            }
+            v.close();
+            voice = null;
+            if (tries < RETRY_WAIT.length && pkg.equals(first)) {
+                try {
+                    Thread.sleep(RETRY_WAIT[tries]);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("已停止");
+                }
+                tries++;
+                continue;
+            }
+            bad.add(pkg);
+            tries = Math.max(tries, 1);
         }
-        return v;
+    }
+
+    /** 提前连好中文引擎（Google 图书开始朗读前会先发一个空请求），不耽误这次请求 */
+    private void warm(String pref) {
+        try {
+            FISH.submit(() -> {
+                try {
+                    backend(pref);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 云端失败改用本机时提示一下（2 分钟最多一次） */
@@ -652,6 +716,28 @@ public class TingyeTtsService extends TextToSpeechService {
         try {
             Piece first = feed.next();
             if (first == null) return true;
+            // 云端声音：整句合成要好几秒，第一句在逗号处切开，前半句先出声，后半句同时在合成
+            if (v.fish && Locale.SIMPLIFIED_CHINESE.equals(first.loc)) {
+                String[] hs = Txt.headSplit(first.text, 8, 36);
+                if (hs != null) {
+                    final Piece tail = new Piece(hs[1], first.loc);
+                    tail.eager = true;
+                    final Feed rest = feed;
+                    feed = new Feed() {
+                        boolean gave;
+
+                        @Override
+                        public Piece next() throws IOException {
+                            if (!gave) {
+                                gave = true;
+                                return tail;
+                            }
+                            return rest.next();
+                        }
+                    };
+                    first = new Piece(hs[0], first.loc);
+                }
+            }
             Pending cur = v.start(first);
             while (cur != null) {
                 if (out.stopped()) return false;
@@ -742,6 +828,7 @@ public class TingyeTtsService extends TextToSpeechService {
         if (text.isEmpty()) {
             r.result = "空";
             out.done();
+            warm(p.engine);
             return;
         }
         String sess = sessionLang(r.app);

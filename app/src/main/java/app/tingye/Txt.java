@@ -270,6 +270,18 @@ final class Txt {
         return res;
     }
 
+    /**
+     * 第一句切成前后两半（给云端声音用，前半句先出声）：在 min..max 字之间找第一个逗号、顿号、分号、冒号，
+     * 后半句至少 6 个字。找不到返回 null。
+     */
+    static String[] headSplit(String s, int min, int max) {
+        if (s == null || s.length() < min + 6) return null;
+        for (int i = min; i < Math.min(max, s.length() - 6); i++) {
+            if ("，,、；;：:".indexOf(s.charAt(i)) >= 0) return new String[]{s.substring(0, i + 1), s.substring(i + 1).trim()};
+        }
+        return null;
+    }
+
     /** 过长的句子在逗号、顿号、分号或空格处切开；实在没有就硬切。 */
     static List<String> cut(String s, int max) {
         List<String> out = new ArrayList<>();

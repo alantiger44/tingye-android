@@ -656,6 +656,12 @@ public class PlayerService extends Service {
         String pkg = SysVoice.pick(this, "");
         if (pkg.isEmpty()) throw new java.io.IOException("没有连接云端声音，手机里也没有可用的中文朗读声音");
         SysVoice lv = local;
+        if (lv != null && lv.failed()) {
+            // 上次没连上：不再复用，重新连接
+            lv.close();
+            lv = null;
+            local = null;
+        }
         if (lv == null || !lv.pkg.equals(pkg)) {
             if (lv != null) lv.close();
             lv = new SysVoice(this, pkg);
