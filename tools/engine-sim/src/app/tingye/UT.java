@@ -74,6 +74,16 @@ public class UT {
     Wav.Pcm p8 = Wav.parse(e8); eq((int)p8.data[0], 0, "8bit mid"); ok(p8.data[1] > 32000, "8bit hi"); eq((int)p8.data[2], -32768, "8bit lo");
     try { Wav.parse(new byte[]{1,2,3,4,5,6,7,8,9,10,11,12,13}); ok(false, "non-wav should throw"); } catch (java.io.IOException e) { ok(true, ""); }
     try { Wav.parse("RIFF\0\0\0\0WAVE".getBytes()); ok(false,"no data should throw"); } catch (java.io.IOException e) { ok(true,""); }
+    eq(Txt.removeRuby("漢字（かんじ）を読む"), "漢字を読む", "ruby paren");
+    eq(Txt.removeRuby("秋元康《あきもとやすし》がプロデュース"), "秋元康がプロデュース", "ruby aozora");
+    eq(Txt.removeRuby("｜乃木坂《のぎざか》46"), "乃木坂46", "ruby bar");
+    eq(Txt.removeRuby("その（あの）話"), "その（あの）話", "non-ruby kept");
+    eq(Txt.removeRuby("1983年（昭和58年）"), "1983年（昭和58年）", "year paren kept");
+    java.util.List<String[]> g = Txt.parseGlossary("# 注释\nアイドル=偶像\nアイドル国富論=偶像国富论\n坏行\n=x\n推し=推");
+    eq(g.size(), 3, "gloss parsed");
+    eq(g.get(0)[0], "アイドル国富論", "longest first");
+    eq(Txt.applyGlossary("アイドル国富論のアイドルと推し", g), "偶像国富论の偶像と推", "gloss applied");
+    eq(Txt.applyGlossary("普通の文", g), "普通の文", "gloss no hit");
     System.out.println("pass="+pass+" fail="+fail);
     if (fail>0) System.exit(1);
   }

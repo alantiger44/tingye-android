@@ -12,7 +12,9 @@ import android.speech.tts.Voice;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -24,8 +26,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * 系统朗读引擎「听页 · AI 翻译朗读」。
  * <p>
- * 阅读器（如 Play 图书）把一段文字交过来 → 清洗 → 判断语种 → 外语用本机 ML Kit 翻译成中文
+ * 阅读器（如 Play 图书）把一段文字交过来 → 清洗、去注音 → 判断语种 → 外语用本机 ML Kit 翻译成中文
  * → 借用手机里另一个引擎（如 Google 语音引擎）合成中文 → 取出 PCM 分块交回系统。
+ * 流水线：播放这一小段的同时，下一小段已经在翻译、在合成，段间不用干等。
  * 默认全程在本机处理；Fish 云端声音只在用户打开开关并勾选了来源 App 时才用。
  * 不把译文时长硬套回原文高亮，不伪造逐字同步。
  */
@@ -146,6 +149,7 @@ public class TingyeTtsService extends TextToSpeechService {
         final Global.Rec r;
         final long t0;
         int rate;
+        long samples;
         boolean started, closed;
 
         Out(SynthesisCallback cb, int me, Global.Rec r, long t0) {
@@ -157,6 +161,10 @@ public class TingyeTtsService extends TextToSpeechService {
 
         boolean stopped() {
             return latest.get() != me;
+        }
+
+        long audioMs() {
+            return rate > 0 ? samples * 1000 / rate : 0;
         }
 
         /** 写一段声音。被停止或宿主不再接收时返回 false */
@@ -186,6 +194,7 @@ public class TingyeTtsService extends TextToSpeechService {
                     closed = true;
                     return false;
                 }
+                samples += n;
             }
             return true;
         }
@@ -206,12 +215,123 @@ public class TingyeTtsService extends TextToSpeechService {
         }
     }
 
+    /** 要合成的一小段：文字 + 用哪种语言的声音 */
+    private static final class Piece {
+        final String text;
+        final Locale loc;
+
+        Piece(String text, Locale loc) {
+            this.text = text;
+            this.loc = loc;
+        }
+    }
+
+    /** 依次给出要合成的小段；没有了返回 null */
+    private interface Feed {
+        Piece next() throws IOException;
+    }
+
+    private static Feed list(List<String> texts, Locale loc) {
+        ArrayDeque<String> q = new ArrayDeque<>(texts);
+        return () -> q.isEmpty() ? null : new Piece(q.poll(), loc);
+    }
+
+    /** 翻译失败（和合成失败分开，便于给出不同的提示） */
+    private static final class TranslateFail extends IOException {
+        TranslateFail(String m) {
+            super(m);
+        }
+    }
+
+    /**
+     * 翻译模式的小段来源：拿到这一段译文的同时，就把下一段原文交给翻译器。
+     * 译文再切成适合合成的小段。翻译失败重试一次，仍失败抛 TranslateFail。
+     */
+    private final class TranslateFeed implements Feed {
+        final String lang;
+        final List<String> src;
+        final Global.Rec r;
+        final Out out;
+        final ArrayDeque<String> ready = new ArrayDeque<>();
+        int i;
+        com.google.android.gms.tasks.Task<String> pending;
+        int pendingAt = -1;
+
+        TranslateFeed(String lang, List<String> src, Out out) {
+            this.lang = lang;
+            this.src = src;
+            this.out = out;
+            this.r = out.r;
+        }
+
+        private String cached(String chunk) {
+            synchronized (cache) {
+                Object[] hit = cache.get(lang + "|" + chunk);
+                if (hit != null && System.currentTimeMillis() - (Long) hit[1] < 30 * 60_000L) return (String) hit[0];
+            }
+            return null;
+        }
+
+        private void prefetch(int k) {
+            if (k >= src.size() || cached(src.get(k)) != null) return;
+            try {
+                pending = Mt.submit(lang, src.get(k));
+                pendingAt = k;
+            } catch (Throwable e) {
+                pending = null;
+            }
+        }
+
+        private String translate(int k) throws TranslateFail {
+            String chunk = src.get(k), hit = cached(chunk);
+            if (hit != null) return hit;
+            long t = SystemClock.elapsedRealtime();
+            String err = "";
+            for (int a = 0; a < 2; a++) {
+                try {
+                    com.google.android.gms.tasks.Task<String> task = (a == 0 && pendingAt == k && pending != null) ? pending : Mt.submit(lang, chunk);
+                    String zh = Txt.tidyZh(Mt.await(task, 10_000));
+                    r.mt += SystemClock.elapsedRealtime() - t;
+                    synchronized (cache) {
+                        cache.put(lang + "|" + chunk, new Object[]{zh, System.currentTimeMillis()});
+                    }
+                    if (a > 0) r.note = "翻译第一次失败（" + err + "），重试成功";
+                    return zh;
+                } catch (Throwable e) {
+                    err = Mt.reason(e);
+                }
+            }
+            r.mt += SystemClock.elapsedRealtime() - t;
+            throw new TranslateFail(err);
+        }
+
+        @Override
+        public Piece next() throws IOException {
+            while (ready.isEmpty()) {
+                if (i >= src.size() || out.stopped()) return null;
+                String zh = translate(i);
+                i++;
+                prefetch(i);   // 下一段原文先交给翻译器，播放这一段时它在后台翻
+                ready.addAll(Txt.chunks(zh, 60, 200));
+            }
+            return new Piece(ready.poll(), Locale.SIMPLIFIED_CHINESE);
+        }
+    }
+
+    /** 一段已经提交的合成：本机引擎的排队任务，或者 Fish 已经合成好的声音 */
+    private static final class Pending {
+        SysVoice.Job job;
+        SysVoice voice;
+        Wav.Pcm pcm;
+    }
+
     /** 一次请求用到的声音：中文声音（本机或 Fish）和原文声音 */
     private final class Say {
         final Out out;
         final float rate, pitch;
         final String enginePref;
         boolean fish;
+        final List<Pending> open = Collections.synchronizedList(new ArrayList<>());
 
         Say(Out out, Global.P p, float rate, float pitch, boolean fish) {
             this.out = out;
@@ -221,11 +341,12 @@ public class TingyeTtsService extends TextToSpeechService {
             this.fish = fish;
         }
 
-        Wav.Pcm zh(String text) throws IOException {
-            if (fish) {
+        Pending start(Piece pc) throws IOException {
+            Pending p = new Pending();
+            if (fish && Locale.SIMPLIFIED_CHINESE.equals(pc.loc)) {
                 long t = SystemClock.elapsedRealtime();
                 try {
-                    Wav.Pcm p = fishPcm(text);
+                    p.pcm = fishPcm(pc.text);
                     out.r.synth += SystemClock.elapsedRealtime() - t;
                     out.r.backend = "Fish 云端（免费模型）";
                     out.r.chunks++;
@@ -236,23 +357,37 @@ public class TingyeTtsService extends TextToSpeechService {
                     out.r.note = "Fish 失败（" + Tts.message(e) + "），改用本机声音";
                 }
             }
-            return local(text, Locale.SIMPLIFIED_CHINESE);
+            p.voice = backend(enginePref);
+            p.job = p.voice.start(pc.text, pc.loc, rate, pitch, getCacheDir());
+            out.r.backend = "本机：" + p.voice.pkg;
+            out.r.chunks++;
+            open.add(p);
+            return p;
         }
 
-        Wav.Pcm local(String text, Locale loc) throws IOException {
-            SysVoice v = backend(enginePref);
+        Wav.Pcm await(Pending p) throws IOException {
+            if (p.pcm != null) return p.pcm;
             long t = SystemClock.elapsedRealtime();
-            Wav.Pcm p = v.synth(text, loc, rate, pitch, out::stopped, getCacheDir());
-            out.r.synth += SystemClock.elapsedRealtime() - t;
-            out.r.backend = "本机：" + v.pkg;
-            out.r.chunks++;
-            return p;
+            try {
+                return p.voice.await(p.job, out::stopped);
+            } finally {
+                out.r.synth += SystemClock.elapsedRealtime() - t;
+                open.remove(p);
+            }
+        }
+
+        /** 放弃还没用上的合成（停止、出错时），删掉临时文件 */
+        void dropAll() {
+            synchronized (open) {
+                for (Pending p : open) if (p.job != null) p.job.drop();
+                open.clear();
+            }
         }
     }
 
     private SysVoice backend(String pref) throws IOException {
         String pkg = SysVoice.pick(this, pref);
-        if (pkg.isEmpty()) throw new IOException("手机里没有其他朗读引擎，无法出声。请安装“Google 语音识别和语音合成”");
+        if (pkg.isEmpty()) throw new IOException("未找到可用的中文朗读声音：手机里没有其他朗读引擎，请安装“Google 语音识别和语音合成”");
         SysVoice v = voice;
         if (v == null || !v.pkg.equals(pkg)) {
             if (v != null) v.close();
@@ -277,6 +412,48 @@ public class TingyeTtsService extends TextToSpeechService {
         }
     }
 
+    /**
+     * 按顺序合成并写出所有小段。流水线：写（播放）这一段之前，下一段已经提交给引擎。
+     * 返回 false 表示已停止或失败（失败时已经报告给系统）。
+     */
+    private boolean speak(Say v, Feed feed) {
+        Out out = v.out;
+        try {
+            Piece first = feed.next();
+            if (first == null) return true;
+            Pending cur = v.start(first);
+            while (cur != null) {
+                if (out.stopped()) return false;
+                IOException later = null;
+                Pending nx = null;
+                try {
+                    Piece np = feed.next();
+                    if (np != null) nx = v.start(np);
+                } catch (IOException e) {
+                    later = e;   // 下一段出错：先把这一段放完再报告
+                }
+                Wav.Pcm pcm = v.await(cur);
+                if (pcm == null || !out.write(pcm)) return false;
+                if (later != null) throw later;
+                cur = nx;
+            }
+            return true;
+        } catch (TranslateFail e) {
+            stopWith(v, "翻译失败：" + e.getMessage(), "翻译失败，请稍后再试。如果一直失败，请在听页里重新下载翻译包。", TextToSpeech.ERROR_SYNTHESIS);
+            return false;
+        } catch (IOException e) {
+            fail(out, e);
+            return false;
+        } finally {
+            v.dropAll();
+        }
+    }
+
+    private static Locale localeOf(String lang) {
+        return "ja".equals(lang) ? Locale.JAPAN : "en".equals(lang) ? Locale.US : "zh".equals(lang) ? Locale.SIMPLIFIED_CHINESE
+                : "ko".equals(lang) ? Locale.KOREA : Locale.forLanguageTag(lang);
+    }
+
     @Override
     protected void onSynthesizeText(SynthesisRequest req, SynthesisCallback cb) {
         final int me = latest.incrementAndGet();
@@ -293,7 +470,7 @@ public class TingyeTtsService extends TextToSpeechService {
             Bundle params = req.getParams();
             if (params != null && params.getBoolean(Global.MARK, false)) {
                 // 听页借用的引擎把请求转回了听页自己：立刻拒绝，绝不再往下调用
-                r.note = "检测到递归：后端引擎把请求转回了听页，已拒绝";
+                r.note = "检测到递归：后端引擎把请求转回了听页，已拒绝。请重新选择中文语音引擎";
                 r.err = r.note;
                 r.result = "错误";
                 out.error(TextToSpeech.ERROR_SERVICE);
@@ -309,16 +486,28 @@ public class TingyeTtsService extends TextToSpeechService {
             r.total = SystemClock.elapsedRealtime() - t0;
             if (r.result.isEmpty()) r.result = out.stopped() ? "已停止" : "完成";
             Global.add(this, r);
+            Global.stat(this, r, out.audioMs());
         }
+    }
+
+    private static float rateOf(Global.P p, SynthesisRequest req) {
+        if (!"follow".equals(p.speed)) {
+            try {
+                return Float.parseFloat(p.speed);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return p.rate ? Math.max(10, req.getSpeechRate()) / 100f : 1f;
     }
 
     private void run(SynthesisRequest req, Out out, String raw) {
         Global.Rec r = out.r;
         Global.P p = Global.load(this);
         r.mode = p.mode;
-        float rate = p.rate ? Math.max(10, req.getSpeechRate()) / 100f : 1f;
+        float rate = rateOf(p, req);
         float pitch = Math.max(25, req.getPitch()) / 100f;
         String text = Txt.clean(raw, p.notes);
+        if (p.ruby) text = Txt.removeRuby(text);
         if (text.isEmpty()) {
             r.result = "空";
             out.done();
@@ -341,14 +530,14 @@ public class TingyeTtsService extends TextToSpeechService {
         if (p.prompt) {
             Global.set(this, "prompt", "0");
             r.note = "先播放了接入提示";
-            if (!sayZh(v, Global.PROMPT)) return;
+            if (!speak(v, list(Collections.singletonList(Global.PROMPT), Locale.SIMPLIFIED_CHINESE))) return;
         }
         if ("orig".equals(p.mode)) {
-            if (sayIn(v, lang, text)) out.done();
+            if (speak(v, list(Txt.chunks(text, 60, 200), localeOf(lang)))) out.done();
             return;
         }
         if ("zh".equals(lang)) {
-            if (sayZh(v, text)) out.done();
+            if (speak(v, list(Txt.chunks(text, 60, 200), Locale.SIMPLIFIED_CHINESE))) out.done();
             return;
         }
         if (!Mt.source(lang)) {
@@ -357,95 +546,29 @@ public class TingyeTtsService extends TextToSpeechService {
             return;
         }
         if (!Mt.ready(lang)) {
+            boolean noZh = !Mt.downloaded(false).contains("zh");
             if ("orig".equals(p.onMissing)) {
                 r.note = Global.langName(lang) + "翻译包未下载，改读原文";
-                if (sayIn(v, lang, text)) out.done();
+                if (speak(v, list(Txt.chunks(text, 60, 200), localeOf(lang)))) out.done();
                 return;
             }
-            stopWith(v, Global.langName(lang) + "翻译包还没下载",
-                    Global.langName(lang) + "翻译包还没有下载。请打开听页，在全局翻译朗读里下载后再试。",
+            stopWith(v, noZh ? "请先准备中文翻译资源（中文翻译包未下载）" : "尚未下载" + Global.langName(lang) + "翻译包",
+                    (noZh ? "中文" : Global.langName(lang)) + "翻译包还没有下载。请打开听页，点一键配置翻译朗读。",
                     TextToSpeech.ERROR_NOT_INSTALLED_YET);
             return;
         }
-        for (String chunk : Txt.chunks(text, 60, 200)) {
-            if (out.stopped()) return;
-            String zh = translate(lang, chunk, r);
-            if (out.stopped()) return;
-            if (zh == null) {
-                stopWith(v, "翻译失败：" + r.err, "翻译失败，请稍后再试。", TextToSpeech.ERROR_SYNTHESIS);
-                return;
-            }
-            if (zh.isEmpty()) continue;
-            if (!sayZh(v, zh)) return;
-        }
-        out.done();
-    }
-
-    /** 翻译一段。失败重试一次，仍失败返回 null（原因写进 r.err）。 */
-    private String translate(String lang, String chunk, Global.Rec r) {
-        String key = lang + "|" + chunk;
-        long now = System.currentTimeMillis();
-        synchronized (cache) {
-            Object[] hit = cache.get(key);
-            if (hit != null && now - (Long) hit[1] < 30 * 60_000L) return (String) hit[0];
-        }
-        long t = SystemClock.elapsedRealtime();
-        for (int i = 0; i < 2; i++) {
-            try {
-                String zh = Txt.tidyZh(Mt.translate(lang, chunk, 10_000));
-                r.mt += SystemClock.elapsedRealtime() - t;
-                if (i > 0) {
-                    r.note = "翻译第一次失败（" + r.err + "），重试成功";
-                    r.err = "";
-                }
-                synchronized (cache) {
-                    cache.put(key, new Object[]{zh, now});
-                }
-                return zh;
-            } catch (Throwable e) {
-                r.err = Mt.reason(e);
-            }
-        }
-        r.mt += SystemClock.elapsedRealtime() - t;
-        return null;
-    }
-
-    /** 用中文声音读一段中文。返回 false 表示已停止或失败（失败时已经报告给系统）。 */
-    private boolean sayZh(Say v, String text) {
-        try {
-            for (String c : Txt.chunks(text, 60, 200)) {
-                if (v.out.stopped()) return false;
-                Wav.Pcm pcm = v.zh(c);
-                if (pcm == null || !v.out.write(pcm)) return false;
-            }
-            return true;
-        } catch (IOException e) {
-            fail(v.out, e);
-            return false;
-        }
-    }
-
-    /** 原文模式：用原语言的声音读 */
-    private boolean sayIn(Say v, String lang, String text) {
-        try {
-            Locale loc = "ja".equals(lang) ? Locale.JAPAN : "en".equals(lang) ? Locale.US : "zh".equals(lang) ? Locale.SIMPLIFIED_CHINESE
-                    : "ko".equals(lang) ? Locale.KOREA : Locale.forLanguageTag(lang);
-            for (String c : Txt.chunks(text, 60, 200)) {
-                if (v.out.stopped()) return false;
-                Wav.Pcm pcm = v.local(c, loc);
-                if (pcm == null || !v.out.write(pcm)) return false;
-            }
-            return true;
-        } catch (IOException e) {
-            fail(v.out, e);
-            return false;
-        }
+        // 个人词典：翻译前把原词换成指定译法
+        String src = Txt.applyGlossary(text, Txt.parseGlossary(p.gloss));
+        TranslateFeed feed = new TranslateFeed(lang, Txt.chunks(src, 60, 200), out);
+        feed.prefetch(0);
+        if (speak(v, feed)) out.done();
     }
 
     private void fail(Out out, IOException e) {
         out.r.result = "错误";
-        out.r.err = e.getMessage() == null ? "合成失败" : e.getMessage();
-        out.error(out.r.err.contains("没有其他朗读引擎") || out.r.err.contains("缺少")
+        String m = e.getMessage() == null ? "" : e.getMessage();
+        out.r.err = m.isEmpty() ? "声音生成失败，请重新试听" : m.startsWith("声音引擎合成失败") ? "声音生成失败，请重新试听（" + m + "）" : m;
+        out.error(m.contains("没有其他朗读引擎") || m.contains("缺少") || m.contains("未找到可用的中文")
                 ? TextToSpeech.ERROR_NOT_INSTALLED_YET : TextToSpeech.ERROR_SYNTHESIS);
     }
 
@@ -461,7 +584,8 @@ public class TingyeTtsService extends TextToSpeechService {
         if (notice != null && (lastNotice == 0 || now - lastNotice > 120_000)) {
             lastNotice = now;
             out.r.note = "已播放原因提示";
-            if (sayZh(v, notice)) out.done();
+            Say s2 = new Say(out, Global.load(this), v.rate, v.pitch, false);
+            if (speak(s2, list(Txt.chunks(notice, 60, 200), Locale.SIMPLIFIED_CHINESE))) out.done();
             return;
         }
         out.error(code);

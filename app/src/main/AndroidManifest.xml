@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 一键配置时判断是不是 Wi-Fi，提示是否适合下载翻译包 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -14,6 +16,11 @@
         </intent>
         <!-- 诊断报告里显示 Play 图书版本 -->
         <package android:name="com.google.android.apps.books" />
+        <!-- 打开应用商店安装 Google 语音引擎 / Google 图书 -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="market" />
+        </intent>
     </queries>
 
     <application
@@ -41,12 +48,14 @@
             </intent-filter>
         </activity>
 
-        <!-- 系统朗读引擎「听页 · AI 翻译朗读」：只在用户手动选择后才会被阅读器调用 -->
+        <!-- 系统朗读引擎「听页 · AI 翻译朗读」：只在用户手动选择后才会被阅读器调用。
+             按 AOSP 引擎（PicoService、TtsEngine 示例）的写法：不设 android:permission。
+             安卓没有定义 BIND_TEXT_TO_SPEECH_SERVICE 这个权限，设了以后系统设置和阅读器都绑定不上。
+             任何应用都能把文字交给系统朗读引擎，这是 TTS 的设计；听页默认只在本机处理，Fish 只对用户勾选的 App 生效 -->
         <service
             android:name=".TingyeTtsService"
             android:exported="true"
-            android:label="听页 · AI 翻译朗读"
-            android:permission="android.permission.BIND_TEXT_TO_SPEECH_SERVICE">
+            android:label="听页 · AI 翻译朗读">
             <intent-filter>
                 <action android:name="android.intent.action.TTS_SERVICE" />
                 <category android:name="android.intent.category.DEFAULT" />

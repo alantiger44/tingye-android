@@ -11,15 +11,17 @@ public class TextToSpeech {
   public static final Map<String, Spec> SPECS = new ConcurrentHashMap<>();
   public static final List<String> CALLS = Collections.synchronizedList(new ArrayList<>());   // 记录合成过的文字（测试用）
   public static final List<android.os.Bundle> PARAMS = Collections.synchronizedList(new ArrayList<>());
+  public static final List<String> EVENTS = Collections.synchronizedList(new ArrayList<>());
+  public static volatile float LAST_RATE = 1;
   final String pkg; final Spec spec; UtteranceProgressListener l; volatile boolean stop; float rate=1;
   public TextToSpeech(android.content.Context c, OnInitListener li, String engine){ pkg=engine; spec=SPECS.get(engine);
     new Thread(() -> { try{Thread.sleep(10);}catch(Exception e){} li.onInit(spec==null?ERROR:SUCCESS); }).start(); }
   public void setOnUtteranceProgressListener(UtteranceProgressListener l){ this.l=l; }
   public int isLanguageAvailable(Locale loc){ return spec!=null && spec.langs.contains(loc.getLanguage()) ? LANG_COUNTRY_AVAILABLE : LANG_NOT_SUPPORTED; }
   public int setLanguage(Locale loc){ return isLanguageAvailable(loc); }
-  public int setSpeechRate(float r){ rate=r; return SUCCESS; } public int setPitch(float p){ return SUCCESS; }
+  public int setSpeechRate(float r){ rate=r; LAST_RATE=r; return SUCCESS; } public int setPitch(float p){ return SUCCESS; }
   public int synthesizeToFile(CharSequence text, android.os.Bundle params, File f, String id){
-    stop=false; CALLS.add(pkg+"|"+text); PARAMS.add(params);
+    stop=false; CALLS.add(pkg+"|"+text); PARAMS.add(params); EVENTS.add("submit:"+text);
     new Thread(() -> {
       long dur = spec.base + spec.msPerChar*text.length(); long end = System.currentTimeMillis()+ (spec.hang? 600000: dur);
       while (System.currentTimeMillis()<end) { if (stop) { l.onStop(id, true); return; } try{Thread.sleep(5);}catch(Exception e){} }

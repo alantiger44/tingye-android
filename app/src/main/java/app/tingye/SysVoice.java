@@ -147,12 +147,33 @@ final class SysVoice {
         }
     }
 
+    /** 一段排队中的合成任务 */
+    final class Job {
+        final String id = "ty-" + UUID.randomUUID();
+        final CountDownLatch done = new CountDownLatch(1);
+        final File file;
+        final int len;
+
+        Job(File f, int len) {
+            this.file = f;
+            this.len = len;
+        }
+
+        void drop() {
+            wait.remove(id);
+            codes.remove(id);
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+
+    /** 已经开始等待结果的任务里，超时的次数（诊断用） */
+    static volatile int timeouts;
+
     /**
-     * 合成一段文字，返回 PCM。被停止时返回 null。
-     *
-     * @param stopped 每 50 毫秒检查一次，返回 true 就立刻停止
+     * 提交一段合成，马上返回（引擎按顺序处理）。可以在播放上一段的同时提交下一段，段间不用等。
      */
-    Wav.Pcm synth(String text, Locale loc, float rate, float pitch, BooleanSupplier stopped, File dir) throws IOException {
+    Job start(String text, Locale loc, float rate, float pitch, File dir) throws IOException {
         if (!ready(6000)) throw new IOException("中文声音引擎没有响应（" + pkg + "）");
         if (!loc.equals(lastLocale)) {
             int r = tts.setLanguage(loc);
@@ -166,39 +187,48 @@ final class SysVoice {
         }
         tts.setSpeechRate(Math.max(0.3f, Math.min(3f, rate)));
         tts.setPitch(Math.max(0.5f, Math.min(2f, pitch)));
-        String id = "ty-" + UUID.randomUUID();
-        File f = File.createTempFile("tyvoice", ".wav", dir);
-        CountDownLatch done = new CountDownLatch(1);
-        wait.put(id, done);
+        Job j = new Job(File.createTempFile("tyvoice", ".wav", dir), text.length());
+        wait.put(j.id, j.done);
+        Bundle p = new Bundle();
+        // 标记：如果请求被转回了听页自己，听页能认出来并立刻拒绝（防递归）
+        p.putBoolean(Global.MARK, true);
+        if (tts.synthesizeToFile(text, p, j.file, j.id) != TextToSpeech.SUCCESS) {
+            j.drop();
+            throw new IOException("声音引擎拒绝了请求");
+        }
+        return j;
+    }
+
+    /** 等一段合成完成，返回 PCM；被停止返回 null。超时从开始等的时候算（前面排队的段不算在内）。 */
+    Wav.Pcm await(Job j, BooleanSupplier stopped) throws IOException {
         try {
-            Bundle p = new Bundle();
-            // 标记：如果请求被转回了听页自己，听页能认出来并立刻拒绝（防递归）
-            p.putBoolean(Global.MARK, true);
-            if (tts.synthesizeToFile(text, p, f, id) != TextToSpeech.SUCCESS) throw new IOException("声音引擎拒绝了请求");
-            long limit = System.currentTimeMillis() + Math.max(15_000, text.length() * 150L);
-            while (!done.await(50, TimeUnit.MILLISECONDS)) {
+            long limit = System.currentTimeMillis() + Math.max(15_000, j.len * 150L);
+            while (!j.done.await(50, TimeUnit.MILLISECONDS)) {
                 if (stopped.getAsBoolean()) {
                     tts.stop();
                     return null;
                 }
                 if (System.currentTimeMillis() > limit) {
                     tts.stop();
+                    timeouts++;
                     throw new IOException("声音引擎超时没有返回（可能把请求转回了听页）");
                 }
             }
-            Integer code = codes.remove(id);
+            Integer code = codes.get(j.id);
             if (code == null || code == TextToSpeech.STOPPED) return null;
             if (code != TextToSpeech.SUCCESS) throw new IOException("声音引擎合成失败（代码 " + code + "）");
-            return Wav.parse(Files.readAllBytes(f.toPath()));
+            return Wav.parse(Files.readAllBytes(j.file.toPath()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
         } finally {
-            wait.remove(id);
-            codes.remove(id);
-            //noinspection ResultOfMethodCallIgnored
-            f.delete();
+            j.drop();
         }
+    }
+
+    /** 合成一段文字，返回 PCM。被停止时返回 null。 */
+    Wav.Pcm synth(String text, Locale loc, float rate, float pitch, BooleanSupplier stopped, File dir) throws IOException {
+        return await(start(text, loc, rate, pitch, dir), stopped);
     }
 
     void stop() {

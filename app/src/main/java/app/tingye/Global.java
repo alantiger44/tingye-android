@@ -33,8 +33,8 @@ final class Global {
 
     /** 当前设置（一次读完，一次朗读请求内保持不变） */
     static final class P {
-        String mode, lock, engine, onMissing, fishApps;
-        boolean notes, rate, wifi, fish, prompt, guide;
+        String mode, lock, engine, onMissing, fishApps, speed, gloss;
+        boolean notes, rate, wifi, fish, prompt, guide, ruby;
     }
 
     static P load(Context c) {
@@ -51,6 +51,9 @@ final class Global {
         p.fish = s.getBoolean("fish", false);
         p.prompt = s.getBoolean("prompt", false);
         p.guide = s.getBoolean("guide", false);
+        p.ruby = s.getBoolean("ruby", true);
+        p.speed = s.getString("speed", "follow");
+        p.gloss = s.getString("gloss", "");
         return p;
     }
 
@@ -75,6 +78,15 @@ final class Global {
                 if (!v.matches("[A-Za-z0-9._]{0,200}") || v.equals(c.getPackageName())) return false;
                 e.putString(k, v);
                 break;
+            case "speed":
+                if (!v.matches("follow|0\\.8|1\\.0|1\\.25|1\\.5")) return false;
+                e.putString(k, v);
+                break;
+            case "gloss":
+                if (v.length() > 20000) return false;
+                e.putString(k, v);
+                break;
+            case "ruby":
             case "notes":
             case "rate":
             case "wifi":
@@ -247,6 +259,20 @@ final class Global {
         return n;
     }
 
+    /** 诊断统计：最近请求时间、连续成功/失败、平均耗时、最近返回的音频长度、最近取消原因 */
+    static synchronized void stat(Context c, Rec r, long audioMs) {
+        SharedPreferences s = prefs(c);
+        SharedPreferences.Editor e = s.edit().putLong("lastReqAt", r.t);
+        boolean ok = "完成".equals(r.result), err = "错误".equals(r.result);
+        if (ok) e.putInt("okStreak", s.getInt("okStreak", 0) + 1).putInt("failStreak", 0);
+        if (err) e.putInt("failStreak", s.getInt("failStreak", 0) + 1).putInt("okStreak", 0);
+        if (r.mt > 0) e.putLong("sumMt", s.getLong("sumMt", 0) + r.mt).putInt("nMt", s.getInt("nMt", 0) + 1);
+        if (r.synth > 0) e.putLong("sumSynth", s.getLong("sumSynth", 0) + r.synth).putInt("nSynth", s.getInt("nSynth", 0) + 1);
+        if (audioMs > 0) e.putLong("lastAudioMs", audioMs);
+        if ("已停止".equals(r.result)) e.putString("lastCancel", "阅读器停止或翻页（第 " + r.id + " 次请求）");
+        e.apply();
+    }
+
     static synchronized void add(Context c, Rec r) {
         SharedPreferences s = prefs(c);
         JSONArray a;
@@ -274,6 +300,9 @@ final class Global {
 
     static void reset(Context c) {
         prefs(c).edit().putInt("count", 0).putString("log", "[]").putString("lastError", "").putLong("lastErrorAt", 0)
-                .putInt("recursion", 0).apply();
+                .putInt("recursion", 0).putLong("lastReqAt", 0).putInt("okStreak", 0).putInt("failStreak", 0)
+                .putLong("sumMt", 0).putInt("nMt", 0).putLong("sumSynth", 0).putInt("nSynth", 0).putLong("lastAudioMs", 0)
+                .putString("lastCancel", "").apply();
+        SysVoice.timeouts = 0;
     }
 }

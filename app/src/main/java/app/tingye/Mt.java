@@ -97,6 +97,15 @@ final class Mt {
         return t;
     }
 
+    /** 先提交翻译，马上返回；之后用 await 拿结果（翻译下一段时可以同时播放这一段） */
+    static com.google.android.gms.tasks.Task<String> submit(String src, String text) {
+        return client(src).translate(text);
+    }
+
+    static String await(com.google.android.gms.tasks.Task<String> t, long ms) throws Exception {
+        return Tasks.await(t, ms, TimeUnit.MILLISECONDS);
+    }
+
     /** 在调用线程上同步翻译（不能在主线程调用） */
     static String translate(String src, String text, long ms) throws Exception {
         return Tasks.await(client(src).translate(text), ms, TimeUnit.MILLISECONDS);

@@ -21,6 +21,53 @@ final class Txt {
     /** 零宽字符、软连字符 */
     private static final Pattern ZW = Pattern.compile("[\\u200B-\\u200D\\u2060\\uFEFF\\u00AD]");
 
+    /** 注音：汉字后面紧跟括号里的假名（漢字（かんじ）、漢字《かんじ》），以及青空文库的注音起点符号「｜」 */
+    private static final Pattern RUBY = Pattern.compile("([\\p{IsHan}々〆ヶ]+)[（(《]([\\p{IsHiragana}\\p{IsKatakana}ー・]{1,20})[）)》]");
+
+    /** 去掉注音，只留汉字，避免“漢字かんじ”读两遍。前面不是汉字的括号假名（如说明文字）不动。 */
+    static String removeRuby(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return RUBY.matcher(s.replace("｜", "")).replaceAll("$1");
+    }
+
+    /**
+     * 个人词典：翻译前把原词换成指定译法（最长的词先换），翻译器会原样保留这些中文词。
+     * 每行一条「原词=译法」，# 开头是注释。
+     */
+    static List<String[]> parseGlossary(String text) {
+        List<String[]> out = new ArrayList<>();
+        if (text == null) return out;
+        for (String line : text.split("\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            int i = t.indexOf('=');
+            if (i <= 0 || i == t.length() - 1) continue;
+            String a = t.substring(0, i).trim(), b = t.substring(i + 1).trim();
+            if (a.isEmpty() || b.isEmpty() || a.length() > 40 || b.length() > 40) continue;
+            out.add(new String[]{a, b});
+            if (out.size() >= 500) break;
+        }
+        out.sort((x, y) -> y[0].length() - x[0].length());
+        return out;
+    }
+
+    static String applyGlossary(String s, List<String[]> g) {
+        if (s == null || g == null || g.isEmpty()) return s;
+        StringBuilder b = new StringBuilder(s.length());
+        outer:
+        for (int i = 0; i < s.length(); ) {
+            for (String[] e : g) {
+                if (s.startsWith(e[0], i)) {
+                    b.append(e[1]);
+                    i += e[0].length();
+                    continue outer;
+                }
+            }
+            b.append(s.charAt(i++));
+        }
+        return b.toString();
+    }
+
     /** 中日韩文字及全角标点 */
     static boolean cjk(char c) {
         return (c >= 0x3000 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF)

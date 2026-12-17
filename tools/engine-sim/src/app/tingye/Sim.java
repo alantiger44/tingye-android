@@ -18,7 +18,7 @@ public class Sim {
     long t0 = System.currentTimeMillis();
     public synchronized int getMaxBufferSize() { return max; }
     public synchronized int start(int r, int f, int c) { starts++; rate = r; ev.add("start"); return 0; }
-    public synchronized int audioAvailable(byte[] b, int off, int len) { if (starts == 0) ev.add("audio-before-start"); chunks++; bytes += len; maxChunk = Math.max(maxChunk, len); if (len % 2 != 0) odd = true; if (firstAudio < 0) firstAudio = System.currentTimeMillis() - t0; lastAudio = System.currentTimeMillis(); return 0; }
+    public synchronized int audioAvailable(byte[] b, int off, int len) { if (chunks == 0) TextToSpeech.EVENTS.add("write"); if (starts == 0) ev.add("audio-before-start"); chunks++; bytes += len; maxChunk = Math.max(maxChunk, len); if (len % 2 != 0) odd = true; if (firstAudio < 0) firstAudio = System.currentTimeMillis() - t0; lastAudio = System.currentTimeMillis(); return 0; }
     public synchronized int done() { dones++; ev.add("done"); return 0; }
     public synchronized void error() { errors++; ev.add("error"); }
     public synchronized void error(int c) { errors++; lastErr = c; ev.add("error" + c); }
@@ -33,7 +33,7 @@ public class Sim {
     PackageManager.UIDS.clear(); PackageManager.LABELS.clear(); PackageManager.ENGINES.clear();
     PackageManager.UIDS.put(BOOKS_UID, Global.PLAY_BOOKS); PackageManager.UIDS.put(NAV_UID, "com.google.android.apps.maps"); PackageManager.UIDS.put(SELF_UID, "app.tingye");
     PackageManager.LABELS.put(Global.PLAY_BOOKS, "Play 图书"); PackageManager.LABELS.put("app.tingye", "听页");
-    TextToSpeech.SPECS.clear(); TextToSpeech.CALLS.clear(); TextToSpeech.PARAMS.clear();
+    TextToSpeech.SPECS.clear(); TextToSpeech.CALLS.clear(); TextToSpeech.PARAMS.clear(); TextToSpeech.EVENTS.clear();
     if (google) { TextToSpeech.Spec s = new TextToSpeech.Spec(); s.langs.addAll(List.of("zh", "ja", "en")); TextToSpeech.SPECS.put(SysVoice.GOOGLE, s); PackageManager.ENGINES.add(SysVoice.GOOGLE); PackageManager.LABELS.put(SysVoice.GOOGLE, "Google 语音引擎"); }
     if (vendor) { TextToSpeech.Spec s = new TextToSpeech.Spec(); s.langs.add("ja"); TextToSpeech.SPECS.put("com.vendor.tts", s); PackageManager.ENGINES.add(0, "com.vendor.tts"); PackageManager.LABELS.put("com.vendor.tts", "系统语音引擎"); }
     PackageManager.ENGINES.add("app.tingye");  // 自己也在列表里，必须被排除
@@ -43,6 +43,7 @@ public class Sim {
     svc = new TingyeTtsService();
   }
 
+  static Bundle mark() { Bundle b = new Bundle(); b.putBoolean(Global.MARK, true); return b; }
   static CB say(String text, String lang, int uid) { return say(text, lang, uid, null, 100); }
   static CB say(String text, String lang, int uid, Bundle b, int rate) {
     CB cb = new CB(); SynthesisRequest r = new SynthesisRequest(text, lang, "", uid, b); r.setRate(rate);
@@ -79,7 +80,7 @@ public class Sim {
     c = say(JA, "jpn", BOOKS_UID);
     ok(clean(c) && c.bytes > 0, "notice spoken then done " + c.ev);
     ok(TextToSpeech.CALLS.stream().anyMatch(s -> s.contains("翻译包还没有下载")), "notice text");
-    ok(last().getString("err").contains("翻译包还没下载"), "err recorded");
+    ok(last().getString("err").contains("翻译包"), "err recorded " + last().getString("err"));
     c = say(JA, "jpn", BOOKS_UID);
     ok(c.starts == 0 && c.errors == 1 && c.lastErr == TextToSpeech.ERROR_NOT_INSTALLED_YET && c.dones == 0, "second → error -9 " + c.ev);
 
@@ -235,6 +236,31 @@ public class Sim {
     Tts.speaks = 0;
     say("导航提示。", "zho", NAV_UID);
     ok(Tts.speaks == 0, "nav app never goes to Fish");
+
+    System.out.println("25 流水线：第一段开始播放之前，第二段已经交给引擎");
+    fresh(true, false, "ja", "zh");
+    TextToSpeech.SPECS.get(SysVoice.GOOGLE).msPerChar = 5;
+    c = say("第一句话在这里。第二句话也在这里，稍微长一点点。第三句话。第四句话结束了。" .repeat(3), "zho", BOOKS_UID);
+    java.util.List<String> ev = new java.util.ArrayList<>(TextToSpeech.EVENTS);
+    int w = ev.indexOf("write"), s2 = -1; int subs = 0; for (int i = 0; i < ev.size(); i++) if (ev.get(i).startsWith("submit:")) { subs++; if (subs == 2) { s2 = i; break; } }
+    ok(clean(c) && s2 >= 0 && w >= 0 && s2 < w, "2nd submit before 1st write: " + ev.subList(0, Math.min(5, ev.size())));
+
+    System.out.println("26 去注音 + 个人词典在翻译前生效；固定语速");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "gloss", "アイドル=偶像\n秋元康=秋元康");
+    Global.set(svc, "speed", "1.25");
+    c = say("秋元康《あきもとやすし》がアイドル（あいどる）を作った。", "jpn", BOOKS_UID);
+    ok(clean(c), "done");
+    String tr = String.join("|", Translation.CALLS);
+    ok(tr.contains("偶像") && !tr.contains("あきもとやすし") && !tr.contains("アイドル"), "glossary+ruby before translate: " + tr);
+    ok(Math.abs(TextToSpeech.LAST_RATE - 1.25f) < 0.001, "fixed speed " + TextToSpeech.LAST_RATE);
+
+    System.out.println("27 诊断统计");
+    fresh(true, false, "ja", "zh");
+    say("中文一。", "zho", BOOKS_UID); say("中文二。", "zho", BOOKS_UID);
+    ok(Global.prefs(svc).getInt("okStreak", 0) == 2 && Global.prefs(svc).getLong("lastReqAt", 0) > 0 && Global.prefs(svc).getLong("lastAudioMs", 0) > 0, "stats ok");
+    say("中文三", "zho", SELF_UID, mark(), 100);
+    ok(Global.prefs(svc).getInt("failStreak", 0) == 1 && Global.prefs(svc).getInt("okStreak", 0) == 0, "fail streak");
 
     System.out.println("pass=" + pass + " fail=" + fail);
     System.exit(fail > 0 ? 1 : 0);

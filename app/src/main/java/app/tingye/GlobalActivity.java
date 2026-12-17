@@ -9,6 +9,8 @@ import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -47,6 +49,9 @@ public class GlobalActivity extends Activity {
     private volatile long selfStart;
     private final Map<String, JSONObject> tests = new ConcurrentHashMap<>();
     private volatile boolean probing;
+    /** 一键配置的进度和结果（按真实检测结果填写） */
+    private final JSONObject setup = new JSONObject();
+    private volatile boolean setupRunning;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -209,15 +214,315 @@ public class GlobalActivity extends Activity {
         o.put("diag", d);
         o.put("tests", new JSONObject(tests));
         o.put("device", device());
+        o.put("registered", registered());
+        o.put("net", net());
+        SharedPreferencesView sp = new SharedPreferencesView(c);
+        o.put("stats", new JSONObject()
+                .put("lastReqAt", sp.l("lastReqAt")).put("okStreak", sp.i("okStreak")).put("failStreak", sp.i("failStreak"))
+                .put("avgMt", sp.i("nMt") > 0 ? sp.l("sumMt") / sp.i("nMt") : 0).put("avgSynth", sp.i("nSynth") > 0 ? sp.l("sumSynth") / sp.i("nSynth") : 0)
+                .put("lastAudioMs", sp.l("lastAudioMs")).put("lastCancel", Global.prefs(c).getString("lastCancel", "")).put("timeouts", SysVoice.timeouts));
+        synchronized (setup) {
+            o.put("setup", new JSONObject(setup.toString()).put("running", setupRunning));
+        }
         return o;
     }
 
     private JSONObject device() throws JSONException {
+        long code = 0;
+        try {
+            code = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+        } catch (Exception ignored) {
+        }
         return new JSONObject()
                 .put("maker", Build.MANUFACTURER).put("model", Build.MODEL)
                 .put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
-                .put("app", Global.version(this, getPackageName()))
+                .put("app", Global.version(this, getPackageName())).put("code", code).put("stage", "V6 Alpha 3")
                 .put("books", Global.version(this, Global.PLAY_BOOKS));
+    }
+
+    private static final class SharedPreferencesView {
+        final android.content.SharedPreferences p;
+
+        SharedPreferencesView(Context c) {
+            p = Global.prefs(c);
+        }
+
+        long l(String k) {
+            return p.getLong(k, 0);
+        }
+
+        int i(String k) {
+            return p.getInt(k, 0);
+        }
+    }
+
+    /** 系统能不能找到听页的朗读服务（清单里注册成功） */
+    private boolean registered() {
+        try {
+            for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentServices(new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0))
+                if (r.serviceInfo != null && getPackageName().equals(r.serviceInfo.packageName)) return true;
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 网络：wifi / mobile / none */
+    private String net() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            NetworkCapabilities nc = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            if (nc == null || !nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return "none";
+            if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return "wifi";
+            return "mobile";
+        } catch (Throwable e) {
+            return "unknown";
+        }
+    }
+
+    // ---------- 一键配置翻译朗读 ----------
+
+    private void item(String k, String label, String st, String msg, String fix) {
+        synchronized (setup) {
+            try {
+                JSONArray a = setup.optJSONArray("items");
+                if (a == null) setup.put("items", a = new JSONArray());
+                JSONObject it = null;
+                for (int i = 0; i < a.length(); i++) if (k.equals(a.getJSONObject(i).optString("k"))) it = a.getJSONObject(i);
+                if (it == null) a.put(it = new JSONObject().put("k", k));
+                it.put("label", label).put("st", st).put("msg", msg).put("fix", fix == null ? "" : fix);
+            } catch (JSONException ignored) {
+            }
+        }
+    }
+
+    /** 等某个语种的翻译包下载完（或失败）；最多等 15 分钟 */
+    private boolean waitModel(String lang, String k, String label) {
+        long end = System.currentTimeMillis() + 15 * 60_000L;
+        while (System.currentTimeMillis() < end) {
+            String st = Mt.state.get(lang);
+            if (st == null) return Mt.downloaded(true).contains(lang);
+            if (st.startsWith("失败")) {
+                item(k, label, "fail", st, "dl-" + lang);
+                return false;
+            }
+            item(k, label, "run", st, null);
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        item(k, label, "fail", "下载超过 15 分钟没完成，可以重试", "dl-" + lang);
+        return false;
+    }
+
+    /** 一键配置：逐项真实检测，能自动处理的自动处理（下载翻译包、选中文声音），不能的给出跳转 */
+    private void runSetup(boolean allowMobile) {
+        if (setupRunning) return;
+        setupRunning = true;
+        synchronized (setup) {
+            try {
+                setup.put("items", new JSONArray()).put("ready", false).put("done", false).put("summary", "");
+            } catch (JSONException ignored) {
+            }
+        }
+        Context c = getApplicationContext();
+        new Thread(() -> {
+            int bad = 0;
+            try {
+                // 1. 网络和空间
+                String net = net();
+                long freeMb = Mt.free(c) / (1024 * 1024);
+                item("net", "网络", net.equals("none") ? "warn" : "ok", net.equals("wifi") ? "已连接 Wi-Fi，适合下载翻译包" : net.equals("mobile") ? "正在用移动数据（翻译包每个约 30 MB）" : net.equals("none") ? "没有联网：已下载的翻译包仍可离线使用" : "网络状态未知", null);
+                item("space", "手机空间", freeMb >= 0 && freeMb < 200 ? "fail" : "ok", freeMb < 0 ? "无法读取" : String.format(Locale.CHINA, "剩余 %.1f GB", freeMb / 1024.0), null);
+                if (freeMb >= 0 && freeMb < 200) bad++;
+
+                // 2. 翻译包：日语、中文必需；英语按需
+                java.util.Set<String> have = Mt.downloaded(true);
+                boolean wifiOnly = Global.load(c).wifi && !allowMobile;
+                for (String[] m : new String[][]{{"zh", "mzh", "中文翻译包"}, {"ja", "mja", "日语翻译包"}}) {
+                    if (have.contains(m[0])) {
+                        item(m[1], m[2], "ok", "已就绪", null);
+                        continue;
+                    }
+                    if (net.equals("none")) {
+                        item(m[1], m[2], "fail", "尚未下载，需要联网下载一次（约 30 MB）", null);
+                        bad++;
+                        continue;
+                    }
+                    if (net.equals("mobile") && wifiOnly) {
+                        item(m[1], m[2], "warn", "尚未下载。现在用的是移动数据，连上 Wi-Fi 再点一键配置，或者直接用流量下载（约 30 MB）", "dl-mobile");
+                        bad++;
+                        continue;
+                    }
+                    if (freeMb >= 0 && freeMb < 200) {
+                        item(m[1], m[2], "fail", "手机剩余空间不足，无法下载", null);
+                        bad++;
+                        continue;
+                    }
+                    item(m[1], m[2], "run", "下载中（约 30 MB）…", null);
+                    Mt.download(c, m[0], false);
+                    if (waitModel(m[0], m[1], m[2])) item(m[1], m[2], "ok", "已下载并就绪", null);
+                    else bad++;
+                }
+                have = Mt.downloaded(true);
+                item("men", "英语翻译包", have.contains("en") ? "ok" : "warn", have.contains("en") ? "已就绪（读英文书可用）" : "读英文书时再下载", have.contains("en") ? null : "dl-en");
+
+                // 3. 中文声音：检测手机里的引擎，自动选能读中文的（排除听页自己）
+                item("voice", "中文朗读声音", "run", "正在检测手机里的朗读引擎…", null);
+                JSONObject all = new JSONObject();
+                String pick = "";
+                for (String[] e : SysVoice.engines(c)) {
+                    SysVoice v = new SysVoice(c, e[0]);
+                    int zh = v.support(Locale.SIMPLIFIED_CHINESE);
+                    all.put(e[0], new JSONObject().put("zh", zh).put("ja", v.support(Locale.JAPAN)).put("en", v.support(Locale.US)));
+                    v.close();
+                }
+                Global.prefs(c).edit().putString("probe", all.toString()).apply();
+                pick = SysVoice.pick(c, Global.load(c).engine);
+                JSONObject pr = pick.isEmpty() ? null : all.optJSONObject(pick);
+                int zh = pr == null ? TextToSpeech.LANG_NOT_SUPPORTED : pr.optInt("zh", TextToSpeech.LANG_NOT_SUPPORTED);
+                if (pick.isEmpty()) {
+                    item("voice", "中文朗读声音", "fail", "未找到可用的中文朗读声音：手机里没有其他朗读引擎", "install-voice");
+                    bad++;
+                } else if (zh < TextToSpeech.LANG_AVAILABLE) {
+                    item("voice", "中文朗读声音", "fail", Global.label(c, pick) + (zh == TextToSpeech.LANG_MISSING_DATA ? " 缺中文语音包，请在它的设置里下载" : " 不支持中文"), zh == TextToSpeech.LANG_MISSING_DATA ? "engine-settings" : "install-voice");
+                    bad++;
+                } else {
+                    item("voice", "中文朗读声音", "ok", Global.label(c, pick) + "（已排除听页自己，不会递归）", null);
+                }
+
+                // 4. 实际翻译能力：内置例句
+                if (Mt.ready("ja")) {
+                    long t = SystemClock.elapsedRealtime();
+                    try {
+                        String zhText = Txt.tidyZh(Mt.translate("ja", Global.SAMPLE_JA, 20_000));
+                        Txt.Stat st = Txt.stat(zhText);
+                        boolean good = st.han > 0 && st.kana == 0;
+                        item("mt", "翻译测试", good ? "ok" : "fail", String.format(Locale.CHINA, "%.1f 秒：%s", (SystemClock.elapsedRealtime() - t) / 1000.0, zhText), good ? null : "dl-ja");
+                        if (!good) bad++;
+                    } catch (Throwable e) {
+                        item("mt", "翻译测试", "fail", "翻译模型异常，请重新下载（" + Mt.reason(e) + "）", "dl-ja");
+                        bad++;
+                    }
+                } else {
+                    item("mt", "翻译测试", "fail", "日语翻译包没准备好，无法测试", null);
+                    bad++;
+                }
+
+                // 5. 完整流程：通过系统朗读服务调用听页引擎（和阅读器同一条路），只合成不外放
+                item("e2e", "翻译朗读测试", "run", "正在通过系统朗读服务调用听页…", null);
+                String e2e = endToEnd(c);
+                if (e2e.startsWith("OK")) item("e2e", "翻译朗读测试", "ok", e2e.substring(3), null);
+                else {
+                    item("e2e", "翻译朗读测试", "fail", e2e, null);
+                    bad++;
+                }
+
+                // 6. 系统默认引擎：系统不允许 App 自己改，只能跳转
+                boolean def = getPackageName().equals(defaultEngine());
+                item("def", "系统朗读引擎", def ? "ok" : "warn", def ? "已设为「听页 · AI 翻译朗读」" : "还没选听页：点右边按钮，在「首选引擎」里选「听页 · AI 翻译朗读」", def ? null : "system");
+                if (!def) bad++;
+                synchronized (setup) {
+                    setup.put("ready", bad == 0).put("done", true)
+                            .put("summary", bad == 0 ? "已准备就绪，可以开始翻译听书。" : "还有 " + bad + " 项需要处理，按每项右边的按钮操作后再点一次一键配置。");
+                }
+            } catch (Throwable e) {
+                synchronized (setup) {
+                    try {
+                        setup.put("done", true).put("ready", false).put("summary", "配置时出错：" + Mt.reason(e));
+                    } catch (JSONException ignored) {
+                    }
+                }
+            } finally {
+                setupRunning = false;
+            }
+        }, "tingye-setup").start();
+    }
+
+    /**
+     * 完整流程测试：像阅读器一样绑定听页引擎，让它把一句日文翻译成中文并合成，结果写进临时文件（不外放）。
+     * 返回 "OK " + 说明，或者失败原因。
+     */
+    private String endToEnd(Context c) {
+        java.util.concurrent.CountDownLatch inited = new java.util.concurrent.CountDownLatch(1), done = new java.util.concurrent.CountDownLatch(1);
+        final int[] st = {TextToSpeech.ERROR}, code = {TextToSpeech.ERROR};
+        TextToSpeech t = new TextToSpeech(c, s -> {
+            st[0] = s;
+            inited.countDown();
+        }, getPackageName());
+        java.io.File f = null;
+        try {
+            if (!inited.await(10, java.util.concurrent.TimeUnit.SECONDS) || st[0] != TextToSpeech.SUCCESS)
+                return "系统没能连上听页的朗读服务（初始化失败）";
+            t.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String id) {
+                }
+
+                @Override
+                public void onDone(String id) {
+                    code[0] = TextToSpeech.SUCCESS;
+                    done.countDown();
+                }
+
+                @Override
+                @SuppressWarnings("deprecation")
+                public void onError(String id) {
+                    done.countDown();
+                }
+
+                @Override
+                public void onError(String id, int e) {
+                    code[0] = e;
+                    done.countDown();
+                }
+            });
+            t.setLanguage(Locale.JAPAN);
+            f = java.io.File.createTempFile("tye2e", ".wav", getCacheDir());
+            int before = Global.prefs(c).getInt("count", 0);
+            long t0 = SystemClock.elapsedRealtime();
+            if (t.synthesizeToFile(Global.SAMPLE_JA, new Bundle(), f, "ty-e2e") != TextToSpeech.SUCCESS) return "听页引擎拒绝了请求";
+            if (!done.await(45, java.util.concurrent.TimeUnit.SECONDS)) return "45 秒内没有返回声音（音频返回超时）";
+            long ms = SystemClock.elapsedRealtime() - t0;
+            JSONArray log = Global.log(c);
+            JSONObject last = log.length() > 0 ? log.optJSONObject(log.length() - 1) : null;
+            if (Global.prefs(c).getInt("count", 0) <= before || last == null) return "听页没有收到请求";
+            if (code[0] != TextToSpeech.SUCCESS) return "失败：" + (last.optString("err").isEmpty() ? "代码 " + code[0] : last.optString("err"));
+            Wav.Pcm p = Wav.parse(java.nio.file.Files.readAllBytes(f.toPath()));
+            double sec = p.data.length / (double) p.rate;
+            if (sec < 0.5) return "返回的声音太短（" + String.format(Locale.CHINA, "%.1f", sec) + " 秒）：" + last.optString("err");
+            if (!"ja".equals(last.optString("lang"))) return "语种判断不对（" + last.optString("lang") + "）";
+            return String.format(Locale.CHINA, "OK 日文 → 中文，%.1f 秒内返回 %.1f 秒声音（%s）", ms / 1000.0, sec, last.optString("backend"));
+        } catch (Throwable e) {
+            return "测试出错：" + Mt.reason(e);
+        } finally {
+            t.shutdown();
+            if (f != null) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+        }
+    }
+
+    private void openBooks() {
+        Intent i = getPackageManager().getLaunchIntentForPackage(Global.PLAY_BOOKS);
+        try {
+            if (i != null) startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            else market(Global.PLAY_BOOKS);
+        } catch (Exception e) {
+            toast("打不开 Google 图书");
+        }
+    }
+
+    private void market(String pkg) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=" + pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/apps/details?id=" + pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception e2) {
+                toast("打不开应用商店");
+            }
+        }
     }
 
     // ---------- 测试 ----------
@@ -423,6 +728,24 @@ public class GlobalActivity extends Activity {
             if (apps.getJSONObject(i).optBoolean("on")) b.append(apps.getJSONObject(i).optString("pkg")).append(' ');
         b.append('\n');
         JSONObject dg = s.getJSONObject("diag");
+        JSONObject sx = s.getJSONObject("stats");
+        b.append("听页内部版本：").append(d.optString("app")).append("（").append(d.optLong("code")).append("，").append(d.optString("stage")).append("）\n");
+        b.append("朗读服务已注册：").append(s.optBoolean("registered") ? "是" : "否").append("；网络：").append(s.optString("net")).append('\n');
+        b.append("最近收到请求：").append(sx.optLong("lastReqAt") > 0 ? f.format(new Date(sx.optLong("lastReqAt"))) : "还没有")
+                .append("；连续成功 ").append(sx.optInt("okStreak")).append(" 次，连续失败 ").append(sx.optInt("failStreak")).append(" 次\n");
+        b.append("平均翻译 ").append(sx.optLong("avgMt")).append(" 毫秒，平均合成 ").append(sx.optLong("avgSynth")).append(" 毫秒；最近返回音频 ")
+                .append(sx.optLong("lastAudioMs")).append(" 毫秒；音频返回超时 ").append(sx.optInt("timeouts")).append(" 次\n");
+        b.append("最近取消原因：").append(sx.optString("lastCancel").isEmpty() ? "无" : sx.optString("lastCancel")).append('\n');
+        JSONObject su = s.getJSONObject("setup");
+        if (su.optBoolean("done")) {
+            b.append("一键配置：").append(su.optString("summary")).append('\n');
+            JSONArray its = su.optJSONArray("items");
+            for (int i = 0; its != null && i < its.length(); i++) {
+                JSONObject it = its.getJSONObject(i);
+                // 翻译测试只含固定例句
+                b.append("  ").append(it.optString("label")).append("：").append(it.optString("st")).append(" ").append(it.optString("msg")).append('\n');
+            }
+        }
         b.append("请求总数：").append(dg.optInt("count")).append("；递归拦截：").append(dg.optInt("recursion"))
                 .append("；最近错误：").append(dg.optString("lastError").isEmpty() ? "无" : dg.optString("lastError")).append('\n');
         b.append("最近请求（时间 | 来源 | 阅读器语种→识别语种 | 字数 | 假名 | 模式 | 后端 | 段数 | 翻译/合成/首声/总 毫秒 | 结果 | 错误 | 备注）：\n");
@@ -502,6 +825,39 @@ public class GlobalActivity extends Activity {
         public void remove(String lang) {
             if (!ok() || lang == null || !lang.matches("ja|en|zh")) return;
             Mt.remove(lang);
+        }
+
+        @JavascriptInterface
+        public void setup() {
+            if (ok()) runSetup(false);
+        }
+
+        /** 立即修复：dl-ja / dl-zh / dl-en / dl-mobile / install-voice / engine-settings / system / books */
+        @JavascriptInterface
+        public void fix(String kind) {
+            if (!ok() || kind == null) return;
+            switch (kind) {
+                case "dl-ja":
+                case "dl-zh":
+                case "dl-en":
+                    Mt.download(GlobalActivity.this, kind.substring(3), Global.load(GlobalActivity.this).wifi);
+                    break;
+                case "dl-mobile":
+                    runSetup(true);
+                    break;
+                case "install-voice":
+                    runOnUiThread(() -> market(SysVoice.GOOGLE));
+                    break;
+                case "engine-settings":
+                case "system":
+                    runOnUiThread(GlobalActivity.this::openSystemTts);
+                    break;
+                case "books":
+                    runOnUiThread(GlobalActivity.this::openBooks);
+                    break;
+                default:
+                    break;
+            }
         }
 
         @JavascriptInterface
