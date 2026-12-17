@@ -45,12 +45,17 @@
   details.sub { margin-top: 12px; border-top: 1px solid #262b35; padding-top: 10px }
   details.sub > summary { color: #d6d9e0; font-weight: 650 }
   .log { font-size: 12.5px; color: #b1b6c2; border-top: 1px solid #262b35; padding: 6px 0; overflow-wrap: anywhere }
+  .keyrow { display: flex; gap: 8px; margin-top: 8px }
+  .keyrow input { flex: 1; min-width: 0; border: 1px solid #2b303b; background: #0e1117; color: #f3f3f5; border-radius: 10px; padding: 10px; font: 15px ui-monospace, monospace }
+  .keyrow button { width: auto; margin: 0; padding: 0 12px; flex: none; font-size: 14px }
+  .pair { border-top: 1px solid #262b35; padding: 7px 0; font-size: 13.5px; overflow-wrap: anywhere }
+  .pair .src { color: #989fad } .pair .zh { color: #f3f3f5 }
   [hidden] { display: none !important }
 </style>
 <main>
   <div class="brand">
     <img src="logo.png" width="40" height="40" alt="" aria-hidden="true">
-    <h1>全局翻译朗读<small id="ver">V6 Alpha 3</small></h1>
+    <h1>全局翻译朗读<small id="ver">V6 Alpha 4</small></h1>
   </div>
 
   <div class="card" id="guide" hidden>
@@ -115,6 +120,7 @@
     <label class="sel">离线翻译
       <select disabled><option>开启（翻译在手机上完成，不上传）</option></select>
     </label>
+    <div class="row"><span>DeepL 云端翻译<small id="dlLine">未连接（默认关闭）</small></span><button class="ghost" id="dlGo">设置</button></div>
     <label class="chk"><input type="checkbox" id="notes"><span>跳过脚注（★17、※1 等）<small class="small" style="display:block">正文里的数字、年份、百分比不受影响</small></span></label>
     <label class="chk"><input type="checkbox" id="ruby"><span>去掉注音（漢字（かんじ）只读汉字）</span></label>
   </div>
@@ -142,9 +148,46 @@
         </label>
       </details>
 
+      <details class="sub" id="dlBox">
+        <summary>DeepL 云端翻译（默认关闭）</summary>
+        <p>日文、英文<b>直接翻成中文</b>，不经过英文中转，比本机翻译通顺。用你自己的 DeepL 免费账号（DeepL API Free，每月 50 万字免费）。听页只接受免费版的 Key（结尾是 <b>:fx</b>），不会产生费用。</p>
+        <p class="small">朗读的原文会发到 DeepL 翻译，只给你在下面允许的 App 用。DeepL 失败、额度用完或断网时，这一段自动改用本机翻译。</p>
+        <div id="dlConnected" hidden>
+          <div class="row"><span>已连接 DeepL 免费版<small id="dlInfo">—</small></span></div>
+          <div id="dlApps"></div>
+          <div class="three"><button class="ghost" id="dlChange">更换 Key</button><button class="ghost" id="dlOffBtn">断开 DeepL</button></div>
+        </div>
+        <div id="dlForm">
+          <ol>
+            <li>新用户点「注册 DeepL API 免费版」，选 <b>DeepL API Free</b> 注册。注意：DeepL 翻译器的账号和 API 账号是分开的。</li>
+            <li>登录后在「API Keys」页面复制 Key，回到这里点「粘贴」，再点「测试并保存」。</li>
+          </ol>
+          <div class="three"><button class="ghost" id="dlSignup">注册 DeepL API 免费版</button><button class="ghost" id="dlKeys">我已有账号：打开 API Key 页面</button></div>
+          <div class="keyrow">
+            <input id="dlKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 DeepL API Key（结尾 :fx）">
+            <button class="ghost" id="dlShow">显示</button>
+            <button class="ghost" id="dlPasteBtn">粘贴</button>
+          </div>
+          <button id="dlTestBtn">测试并保存</button>
+          <button class="ghost" id="dlCancelBtn" hidden>取消</button>
+          <button class="ghost" id="dlBack" hidden>不换了</button>
+        </div>
+        <div class="res" id="dlMsg" hidden></div>
+      </details>
+
+      <details class="sub" id="recentBox">
+        <summary>最近翻译对照</summary>
+        <p class="small">最近 20 句的原文和译文，只在手机内存里，关掉听页就清空，不会进诊断报告（除非导出时你勾选附上）。听到哪句奇怪，可以截图给开发者，或者把人名、作品名加进词典。</p>
+        <div id="recentList"><p class="small">还没有记录。用 Google Play 图书朗读一段外文后再来看。</p></div>
+        <div class="keyrow"><input id="gA" placeholder="原词（如 小泉今日子）"><input id="gB" placeholder="译法（如 小泉今日子）"></div>
+        <button class="ghost" id="gAdd">加入个人词典</button>
+        <p class="small" id="gNote"></p>
+        <button class="ghost" id="recentClear">清空对照记录</button>
+      </details>
+
       <details class="sub" id="glossBox">
         <summary>个人翻译词典</summary>
-        <p class="small">每行一条「原词=译法」，翻译前先替换（长的词优先）。例如：<br>アイドル=偶像<br>秋元康=秋元康<br>乃木坂46=乃木坂46</p>
+        <p class="small">每行一条「原词=译法」。翻译时这些词会被保护起来，翻完填上你写的译法，人名、作品名不会被翻歪（本机翻译和 DeepL 都有效）。例如：<br>小泉今日子=小泉今日子<br>あまちゃん=《海女》<br>おニャン子クラブ=小猫俱乐部</p>
         <textarea id="gloss" placeholder="アイドル=偶像"></textarea>
         <button class="ghost" id="glossSave">保存词典</button>
         <p class="small" id="glossNote"></p>
@@ -173,6 +216,9 @@
         <p id="dSum"></p>
         <div id="dLog"></div>
         <button id="copy">一键复制完整脱敏报告</button>
+        <label class="chk"><input type="checkbox" id="withRecent"><span>导出时附上最近翻译对照（含书的原文和译文，只在你勾选时）</span></label>
+        <div class="three"><button class="ghost" id="shareDiag">分享诊断包</button><button class="ghost" id="saveDiag">保存诊断包到文件</button></div>
+        <p class="small">诊断包 = 脱敏报告 + 闪退记录 + 原始状态数据。可以用分享发到和开发者的对话，或保存成文件再发送。</p>
         <button class="ghost" id="reset">清空记录</button>
         <p class="small">报告只含设备型号、版本、设置、语种、字数、耗时和错误原因，不含正文、译文、密钥和账号。</p>
         <p class="small" id="dev"></p>
@@ -188,7 +234,7 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const DOT = { ok: '🟢', warn: '🟡', fail: '🔴', run: '⏳' };
   const FIXTXT = { 'dl-ja': '立即下载', 'dl-zh': '立即下载', 'dl-en': '下载', 'dl-mobile': '用流量下载', 'install-voice': '去安装', 'engine-settings': '打开设置', system: '前往设置', books: '打开' };
-  let S = {}, engSig = '', appSig = '', glossLoaded = false;
+  let S = {}, engSig = '', appSig = '', glossLoaded = false, dlEditing = false, dlSig = '', recSig = null, dlSeq = -1;
 
   // 静置或正在选择时不重建控件：只有值变了、且用户没在操作这个控件时才更新
   const setVal = (el, v) => { if (document.activeElement !== el && el.value !== v) el.value = v; };
@@ -218,7 +264,7 @@
   function render() {
     const p = S.p || {}, su = S.setup || {}, dv = S.device || {};
     $('guide').hidden = !!p.guide;
-    setTxt($('ver'), esc((dv.stage || 'V6 Alpha 3') + (dv.app ? ' · ' + dv.app : '')));
+    setTxt($('ver'), esc((dv.stage || 'V6 Alpha 4') + (dv.app ? ' · ' + dv.app : '')));
     // ① 快速开始
     $('setup').disabled = !!su.running;
     $('setup').textContent = su.running ? '正在配置…' : su.done ? '重新检查一遍' : '一键配置翻译朗读';
@@ -267,6 +313,41 @@
       $('fApps').innerHTML = apps.length ? apps.map(a => '<label class="chk"><input type="checkbox" data-app="' + esc(a.pkg) + '"' + (a.on ? ' checked' : '') + '><span>' + esc(a.label) + '<small class="small" style="display:block">' + esc(a.pkg) + '</small></span></label>').join('')
         : '<p class="small">还没有 App 调用过听页引擎。用阅读器朗读一次后，这里会出现可勾选的 App。</p>';
     }
+    // DeepL 云端翻译
+    const dl = S.dl || {};
+    const dlBusy = !!dl.busy;
+    const onApps = (dl.apps || []).filter(a => a.on).map(a => a.label);
+    setTxt($('dlLine'), dl.connected ? '<span class="ok">已连接</span>' + (onApps.length ? ' · 用于：' + esc(onApps.join('、')) : ' · <span class="warn">还没允许任何 App</span>') + (dl.paused ? ' · <span class="warn">暂停：' + esc(dl.paused) + '</span>' : '') : '未连接（默认关闭，用本机翻译）');
+    $('dlConnected').hidden = !dl.connected || dlEditing;
+    $('dlForm').hidden = !!dl.connected && !dlEditing;
+    setTxt($('dlInfo'), esc('Key ' + (dl.mask || '') + ' · ' + (dl.keyStore || '')) + (dl.limit > 0 ? '<br>本月已用 ' + Number(dl.used).toLocaleString() + ' / ' + Number(dl.limit).toLocaleString() + ' 字' : ''));
+    const dsig = JSON.stringify((dl.apps || []).map(a => [a.pkg, a.on, a.seen]));
+    if (dsig !== dlSig) {
+      dlSig = dsig;
+      $('dlApps').innerHTML = (dl.apps || []).length ? (dl.apps || []).map(a => '<div class="row"><span>' + esc(a.label) + '<small>' + (a.on ? '<span class="ok">用 DeepL 翻译</span>' : a.seen ? '用本机翻译' : '还没调用过听页：先用它点一次朗读') + '</small></span>' +
+        (a.on ? '<button class="ghost" data-dloff="' + esc(a.pkg) + '">关闭</button>' : '<button data-dlon="' + esc(a.pkg) + '"' + (a.seen ? '' : ' disabled') + '>允许</button>') + '</div>').join('')
+        : '<p class="small">还没有 App 调用过听页引擎。先在 Google Play 图书点一次朗读，再回来允许。</p>';
+    }
+    $('dlTestBtn').disabled = dlBusy; $('dlTestBtn').textContent = dlBusy ? '正在测试…' : '测试并保存';
+    $('dlKey').disabled = dlBusy; $('dlPasteBtn').disabled = dlBusy;
+    $('dlCancelBtn').hidden = !dlBusy; $('dlBack').hidden = !(dl.connected && dlEditing) || dlBusy;
+    if (dl.draft && !$('dlKey').value && document.activeElement !== $('dlKey')) { $('dlKey').value = dl.draft; if (dl.connected) dlEditing = true; }
+    if (dlSeq < 0) dlSeq = dl.seq || 0;
+    if (dl.state === 'ok' && dl.seq !== dlSeq) { dlEditing = false; $('dlKey').value = ''; G.dlDraft(''); }
+    dlSeq = dl.seq;
+    const dm = $('dlMsg');
+    if (dl.msg && (dl.state !== 'idle' || dl.kind)) { dm.hidden = false; setTxt(dm, '<span class="' + (dl.state === 'ok' ? 'ok' : dl.state === 'fail' ? 'bad' : 'warn') + '">' + esc(dl.msg) + '</span>'); } else dm.hidden = true;
+    // 最近翻译对照（展开时才取）
+    if ($('recentBox').open) {
+      let rec = [];
+      try { rec = JSON.parse(G.recent() || '[]'); } catch (e) { rec = []; }
+      const rsig = rec.map(x => x.t).join(',');
+      if (rsig !== recSig) {
+        recSig = rsig;
+        $('recentList').innerHTML = rec.length ? rec.slice().reverse().map(x => '<div class="pair"><div class="small">' + time(x.t) + ' · ' + esc(LN[x.lang] || x.lang) + ' → 中文 · ' + esc(x.eng) + '</div><div class="src">' + esc(x.src) + '</div><div class="zh">' + esc(x.zh) + '</div></div>').join('')
+          : '<p class="small">还没有记录。用 Google Play 图书朗读一段外文后再来看。</p>';
+      }
+    }
     // 诊断
     res($('tCheck'), t.check); res($('tMt'), t.mt); res($('tVoice'), t.voice);
     setTxt($('dSum'), '收到请求 <b>' + (d.count || 0) + '</b> 次 · 连续成功 ' + (st.okStreak || 0) + ' · 连续失败 ' + (st.failStreak || 0) + ' · 递归拦截 ' + (d.recursion || 0) +
@@ -312,7 +393,27 @@
   $('glossSave').onclick = () => { const okk = G.set('gloss', $('gloss').value); $('glossNote').textContent = okk ? '已保存，下次朗读生效' : '保存失败：词典太长'; };
   document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { G.test(b.dataset.t); refresh(); });
   $('copy').onclick = () => G.copy();
-  $('reset').onclick = () => { if (confirm('清空请求记录和计数？')) { G.reset(); refresh(); } };
+  $('shareDiag').onclick = () => G.shareDiag($('withRecent').checked);
+  $('saveDiag').onclick = () => G.saveDiag($('withRecent').checked);
+  // DeepL
+  $('dlGo').onclick = () => { $('adv').open = true; $('dlBox').open = true; $('dlBox').scrollIntoView({ block: 'start' }); };
+  $('dlSignup').onclick = () => G.dlSite('signup');
+  $('dlKeys').onclick = () => G.dlSite('keys');
+  $('dlPasteBtn').onclick = () => G.dlPaste();
+  window.onDlPaste = t => { if (typeof t === 'string' && t) { $('dlKey').value = t.trim(); G.dlDraft($('dlKey').value); } };
+  $('dlKey').addEventListener('input', () => G.dlDraft($('dlKey').value));
+  $('dlShow').onclick = () => { const k = $('dlKey'), on = k.type === 'password'; k.type = on ? 'text' : 'password'; $('dlShow').textContent = on ? '隐藏' : '显示'; G.dlReveal(on); };
+  $('dlTestBtn').onclick = () => { G.dlTest($('dlKey').value); refresh(); };
+  $('dlCancelBtn').onclick = () => { G.dlCancel(); refresh(); };
+  $('dlChange').onclick = () => { dlEditing = true; render(); };
+  $('dlBack').onclick = () => { dlEditing = false; G.dlCancel(); $('dlKey').value = ''; G.dlDraft(''); refresh(); };
+  $('dlOffBtn').onclick = () => { G.dlOff(); setTimeout(refresh, 500); };
+  $('dlApps').addEventListener('click', e => { const ds = e.target.dataset || {}; if (ds.dlon) G.dlApp(ds.dlon, true); if (ds.dloff) G.dlApp(ds.dloff, false); dlSig = ''; setTimeout(refresh, 400); });
+  // 最近翻译对照 / 词典
+  $('recentBox').addEventListener('toggle', () => { recSig = null; refresh(); });
+  $('recentClear').onclick = () => { G.clearRecent(); recSig = null; refresh(); };
+  $('gAdd').onclick = () => { const m = G.addGloss($('gA').value, $('gB').value); $('gNote').textContent = m === 'ok' ? '已加入词典，下次朗读生效' : m; if (m === 'ok') { $('gA').value = ''; $('gB').value = ''; glossLoaded = false; refresh(); } };
+  $('reset').onclick = () => { if (confirm('清空请求记录、计数和闪退记录？')) { G.reset(); refresh(); } };
 
   refresh();
   if (location.hash === '#models') { $('adv').open = true; $('models').open = true; $('models').scrollIntoView(); }
@@ -321,7 +422,7 @@
   document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('select,input,label,textarea')) busyUntil = Date.now() + 3000; }, true);
   setInterval(() => {
     const a = document.activeElement;
-    if (document.hidden || Date.now() < busyUntil || (a && (a.tagName === 'SELECT' || a.tagName === 'TEXTAREA'))) return;
+    if (document.hidden || Date.now() < busyUntil || (a && (a.tagName === 'SELECT' || a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' && a.type !== 'checkbox'))) return;
     refresh();
   }, 1500);
 })();

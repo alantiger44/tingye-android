@@ -119,6 +119,25 @@ final class Global {
         prefs(c).edit().putString("fishApps", String.join(",", s)).apply();
     }
 
+    /** 允许使用 DeepL 云端翻译的 App（用户逐个确认开启） */
+    static Set<String> dlApps(Context c) {
+        Set<String> out = new HashSet<>();
+        for (String s : prefs(c).getString("dlApps", "").split(",")) if (!s.isEmpty()) out.add(s);
+        return out;
+    }
+
+    static void setDlApp(Context c, String pkg, boolean on) {
+        if (pkg == null || !pkg.matches("[A-Za-z0-9._]{1,200}")) return;
+        Set<String> s = dlApps(c);
+        if (on) s.add(pkg);
+        else s.remove(pkg);
+        prefs(c).edit().putString("dlApps", String.join(",", s)).commit();
+    }
+
+    static void clearDlApps(Context c) {
+        prefs(c).edit().putString("dlApps", "").commit();
+    }
+
     /** 断开云端连接时：所有 App 的云端授权一起关掉 */
     static void clearFishApps(Context c) {
         prefs(c).edit().putString("fishApps", "").commit();
@@ -247,7 +266,7 @@ final class Global {
     static final class Rec {
         long t = System.currentTimeMillis();
         int id, len, chunks;
-        String app = "", hint = "", lang = "", mode = "", backend = "", result = "", err = "", note = "";
+        String app = "", hint = "", lang = "", mode = "", backend = "", result = "", err = "", note = "", tr = "";
         boolean kana;
         long mt, synth, first = -1, total;
 
@@ -257,7 +276,7 @@ final class Global {
                 o.put("t", t).put("id", id).put("app", app).put("hint", hint).put("lang", lang).put("len", len)
                         .put("kana", kana).put("mode", mode).put("backend", backend).put("chunks", chunks)
                         .put("mt", mt).put("synth", synth).put("first", first).put("total", total)
-                        .put("result", result).put("err", err).put("note", note);
+                        .put("result", result).put("err", err).put("note", note).put("tr", tr);
             } catch (JSONException ignored) {
             }
             return o;

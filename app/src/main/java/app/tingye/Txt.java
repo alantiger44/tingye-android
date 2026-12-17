@@ -16,6 +16,8 @@ final class Txt {
     private static final Pattern NOTE = Pattern.compile("[★☆※†‡]\\s?\\d{1,3}(?![\\d年月日])");
     /** 上标数字脚注：只删紧跟在汉字、假名或标点后面的；x² 这类数学符号前面是字母，不删 */
     private static final Pattern SUP = Pattern.compile("(?<=[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}。、，．.,;；」』）)\\]])[⁰¹²³⁴⁵⁶⁷⁸⁹]+");
+    /** 行首的项目符号、标题方框、破折号 */
+    private static final Pattern BULLET = Pattern.compile("(?m)^[ \\u3000]*(?:[□■◇◆○●▼▲△▽◎◉•・]+|[—―－ー]{2,})[ \\u3000]*");
     /** 网址 */
     private static final Pattern URL = Pattern.compile("https?://[\\x21-\\x7e]+");
     /** 零宽字符、软连字符 */
@@ -51,6 +53,70 @@ final class Txt {
         return out;
     }
 
+    /**
+     * 专名保护（给本机翻译用）：词典里的词先换成 ZQXA、ZQXB… 这样的记号，翻译器会原样保留；
+     * 翻完再把记号换回你指定的译法。这样人名、作品名不会被“日→英→中”绕一圈翻坏。
+     */
+    static final class Guard {
+        final String text;
+        final List<String> targets = new ArrayList<>();
+
+        Guard(String text) {
+            this.text = text;
+        }
+    }
+
+    private static final Pattern TOKEN = Pattern.compile("Z\\s*Q\\s*X\\s*([A-Z])(?![A-Za-z])", Pattern.CASE_INSENSITIVE);
+
+    static Guard protect(String s, List<String[]> g) {
+        if (s == null || g == null || g.isEmpty()) return new Guard(s);
+        List<String> srcs = new ArrayList<>();
+        Guard out;
+        StringBuilder b = new StringBuilder(s.length());
+        List<String> targets = new ArrayList<>();
+        outer:
+        for (int i = 0; i < s.length(); ) {
+            for (String[] e : g) {
+                if (s.startsWith(e[0], i)) {
+                    int k = srcs.indexOf(e[0]);
+                    if (k < 0 && srcs.size() < 26) {
+                        srcs.add(e[0]);
+                        targets.add(e[1]);
+                        k = srcs.size() - 1;
+                    }
+                    // 超过 26 个不同的词：剩下的直接换成译法（老办法）
+                    if (k < 0) b.append(e[1]);
+                    else b.append(" ZQX").append((char) ('A' + k)).append(' ');
+                    i += e[0].length();
+                    continue outer;
+                }
+            }
+            b.append(s.charAt(i++));
+        }
+        out = new Guard(b.toString());
+        out.targets.addAll(targets);
+        return out;
+    }
+
+    /** 把记号换回译法；有记号丢了或多出来返回 null（调用方改用不保护的翻译，保证不漏读） */
+    static String restore(String zh, Guard g) {
+        if (zh == null) return null;
+        if (g.targets.isEmpty()) return zh;
+        int[] seen = new int[g.targets.size()];
+        java.util.regex.Matcher m = TOKEN.matcher(zh);
+        StringBuffer b = new StringBuffer();
+        while (m.find()) {
+            int k = Character.toUpperCase(m.group(1).charAt(0)) - 'A';
+            if (k < 0 || k >= g.targets.size()) return null;
+            seen[k]++;
+            m.appendReplacement(b, java.util.regex.Matcher.quoteReplacement(g.targets.get(k)));
+        }
+        m.appendTail(b);
+        for (int n : seen) if (n == 0) return null;
+        // 记号两边为了让翻译器分得清加了空格，中文里去掉
+        return tidyZh(b.toString());
+    }
+
     static String applyGlossary(String s, List<String[]> g) {
         if (s == null || g == null || g.isEmpty()) return s;
         StringBuilder b = new StringBuilder(s.length());
@@ -82,6 +148,8 @@ final class Txt {
     static String clean(String s, boolean notes) {
         if (s == null) return "";
         String t = ZW.matcher(s).replaceAll("").replace("\r\n", "\n").replace('\r', '\n').replace('\t', ' ');
+        // 行首的标题符号（□ ■ ◇ ● ・ 等）和破折号（——KYON2 这种署名行）：不读出来，也不送去翻译
+        t = BULLET.matcher(t).replaceAll("");
         if (notes) {
             t = NOTE.matcher(t).replaceAll("");
             t = SUP.matcher(t).replaceAll("");

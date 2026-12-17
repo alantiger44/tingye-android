@@ -129,7 +129,7 @@ final class Cloud {
                 if (gen.get() != my) return;   // 已取消、换了 Key、退出或超时：迟到的结果不用
                 busy = false;
                 if (!Keys.put(c, key)) {
-                    set("fail", "save", "测试成功，保存失败：" + (Keys.lastError.isEmpty() ? "手机存储写入失败" : Keys.lastError) + "。原来的设置没动，可以再点一次「测试并保存」");
+                    set("fail", "save", "测试成功，保存失败：" + (Keys.lastError().isEmpty() ? "手机存储写入失败" : Keys.lastError()) + "。原来的设置没动，可以再点一次「测试并保存」");
                     return;
                 }
                 String name;

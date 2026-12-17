@@ -16,7 +16,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** 用 Android Keystore 里的 AES-256-GCM 密钥加密 Key。密钥本身不能导出，只在这台手机上有效。 */
 final class KeyBox implements Keys.Box {
-    private static final String STORE = "AndroidKeyStore", ALIAS = "tingye.fish.key.v1";
+    private static final String STORE = "AndroidKeyStore";
 
     private static KeyStore store() throws Exception {
         KeyStore ks = KeyStore.getInstance(STORE);
@@ -24,12 +24,12 @@ final class KeyBox implements Keys.Box {
         return ks;
     }
 
-    private static SecretKey secret(boolean create) throws Exception {
-        Key k = store().getKey(ALIAS, null);
+    private static SecretKey secret(String alias, boolean create) throws Exception {
+        Key k = store().getKey(alias, null);
         if (k instanceof SecretKey) return (SecretKey) k;
         if (!create) throw new GeneralSecurityException("没有密钥");
         KeyGenerator g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE);
-        g.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        g.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
@@ -38,28 +38,28 @@ final class KeyBox implements Keys.Box {
     }
 
     @Override
-    public String seal(String plain) throws Exception {
+    public String seal(String alias, String plain) throws Exception {
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, secret(true));
+        c.init(Cipher.ENCRYPT_MODE, secret(alias, true));
         byte[] ct = c.doFinal(plain.getBytes(StandardCharsets.UTF_8));
         Base64.Encoder b = Base64.getEncoder();
         return "v1:" + b.encodeToString(c.getIV()) + ":" + b.encodeToString(ct);
     }
 
     @Override
-    public String open(String sealed) throws Exception {
+    public String open(String alias, String sealed) throws Exception {
         String[] p = sealed.split(":");
         if (p.length != 3 || !"v1".equals(p[0])) throw new GeneralSecurityException("格式不对");
         Base64.Decoder b = Base64.getDecoder();
         Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.DECRYPT_MODE, secret(false), new GCMParameterSpec(128, b.decode(p[1])));
+        c.init(Cipher.DECRYPT_MODE, secret(alias, false), new GCMParameterSpec(128, b.decode(p[1])));
         return new String(c.doFinal(b.decode(p[2])), StandardCharsets.UTF_8);
     }
 
     @Override
-    public void forget() {
+    public void forget(String alias) {
         try {
-            store().deleteEntry(ALIAS);
+            store().deleteEntry(alias);
         } catch (Exception ignored) {
         }
     }

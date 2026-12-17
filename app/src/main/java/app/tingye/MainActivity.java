@@ -54,6 +54,7 @@ public class MainActivity extends Activity implements PlayerService.Listener {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Crash.install(this);
         int bg = Color.parseColor("#0e1117");
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);

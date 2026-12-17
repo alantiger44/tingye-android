@@ -27,17 +27,17 @@ public class CloudSim {
         boolean broken;
         int forgets;
 
-        public String seal(String p) throws Exception {
+        public String seal(String alias, String p) throws Exception {
             if (broken) throw new Exception("坏了");
             return "v1:" + java.util.Base64.getEncoder().encodeToString(new StringBuilder(p).reverse().toString().getBytes());
         }
 
-        public String open(String s) throws Exception {
+        public String open(String alias, String s) throws Exception {
             if (broken) throw new Exception("坏了");
             return new StringBuilder(new String(java.util.Base64.getDecoder().decode(s.substring(3)))).reverse().toString();
         }
 
-        public void forget() {
+        public void forget(String alias) {
             forgets++;
         }
     }
@@ -116,7 +116,7 @@ public class CloudSim {
         box = new FakeBox();
         Keys.box = box;
         Keys.reload();
-        Keys.lastError = "";
+        Keys.FISH.error = "";
         net = new FakeNet();
         Cloud.net = net;
         Cloud.LIMIT_MS = 40_000;
@@ -278,6 +278,77 @@ public class CloudSim {
         Cloud.listen(c);
         s = waitDone();
         ok("fail".equals(s.optString("state")) && s.optString("msg").startsWith("Fish Audio 试听失败"), "listen fail " + s);
+
+        // ---------- DeepL 连接 ----------
+        final String[] dmode = {"ok"};
+        final AtomicInteger dcalls = new AtomicInteger();
+        final long[] ddelay = {0};
+        Dl.net = new Dl.Net() {
+            public String translate(Dl.Call call, String key, String src, String text, boolean xml, int readMs) throws IOException {
+                dcalls.incrementAndGet();
+                long end = System.currentTimeMillis() + ddelay[0];
+                while (System.currentTimeMillis() < end) {
+                    if (call != null && call.aborted()) throw new Dl.Fail(0, "cancel", "已取消");
+                    try { Thread.sleep(10); } catch (InterruptedException e) { throw new IOException("中断"); }
+                }
+                if ("bad".equals(dmode[0])) throw new Dl.Fail(403, "key", Dl.reason(403, ""));
+                if ("quota".equals(dmode[0])) throw new Dl.Fail(456, "quota", Dl.reason(456, ""));
+                if ("net".equals(dmode[0])) throw new java.net.UnknownHostException("api-free.deepl.com");
+                if ("kana".equals(dmode[0])) return "日本のアイドル";
+                return "日本的偶像文化随着时代而变化。";
+            }
+            public long[] usage(Dl.Call call, String key) { return new long[]{4321, 500000}; }
+        };
+        final String DK = "11111111-2222-3333-4444-555555555555:fx", DK2 = "66666666-7777-8888-9999-000000000000:fx";
+
+        System.out.println("D1 DeepL：不是免费版的 Key（没有 :fx）直接拒绝，不联网");
+        fresh(); Dl.resetForTest(); dcalls.set(0);
+        Dl.test(c, "11111111-2222-3333-4444-555555555555");
+        s = Dl.status(c);
+        ok("paid".equals(s.optString("kind")) && dcalls.get() == 0 && Keys.DEEPL.read(c).isEmpty(), "paid refused " + s);
+
+        System.out.println("D2 DeepL：测试成功才保存（加密），显示本月用量；重启后还在");
+        fresh(); Dl.resetForTest(); dmode[0] = "ok";
+        ok(Dl.test(c, "  " + DK + "\n"), "started");
+        for (int i = 0; i < 300 && Dl.busy(); i++) Thread.sleep(10);
+        s = Dl.status(c);
+        ok("ok".equals(s.optString("state")) && DK.equals(Keys.DEEPL.read(c)) && !prefsDump().contains(DK) && s.optLong("used") == 4321 && s.optString("mask").startsWith("••••"), "deepl ok " + s);
+        Keys.reload();
+        ok(DK.equals(Keys.DEEPL.read(c)) && !s.toString().contains(DK), "after restart, status has no key");
+
+        System.out.println("D3 DeepL：Key 无效 / 额度用完 / 断网 / 返回的不是中文：分别提示，原 Key 不动");
+        String[][] dcases = {{"bad", "key", "无效"}, {"quota", "quota", "额度"}, {"net", "net", "连不上"}, {"kana", "bad", "不是中文"}};
+        for (String[] k : dcases) {
+            dmode[0] = k[0];
+            Dl.test(c, DK2);
+            for (int i = 0; i < 300 && Dl.busy(); i++) Thread.sleep(10);
+            s = Dl.status(c);
+            ok("fail".equals(s.optString("state")) && k[1].equals(s.optString("kind")) && s.optString("msg").contains(k[2]) && DK.equals(Keys.DEEPL.read(c)), k[0] + " " + s);
+        }
+        dmode[0] = "ok";
+
+        System.out.println("D4 DeepL：连点只测一次；测试中取消，迟到的结果不保存");
+        fresh(); Dl.resetForTest(); dcalls.set(0); ddelay[0] = 400;
+        boolean a1 = Dl.test(c, DK), a2 = Dl.test(c, DK2);
+        Thread.sleep(100);
+        Dl.cancel();
+        Thread.sleep(600);
+        ok(a1 && !a2 && dcalls.get() == 1 && Keys.DEEPL.read(c).isEmpty() && !Dl.busy(), "single + cancel " + Dl.status(c));
+        ddelay[0] = 0;
+
+        System.out.println("D5 DeepL 和 Fish 的 Key 分开保存，互不影响");
+        fresh(); Dl.resetForTest();
+        Keys.put(c, K1);
+        Dl.test(c, DK);
+        for (int i = 0; i < 300 && Dl.busy(); i++) Thread.sleep(10);
+        Keys.reload();
+        ok(K1.equals(Tts.key(c)) && DK.equals(Keys.DEEPL.read(c)), "separate slots");
+
+        System.out.println("D6 断开 DeepL：删 Key、关掉所有 App 的 DeepL 授权，Fish 不受影响");
+        Global.setDlApp(c, Global.PLAY_BOOKS, true);
+        Dl.disconnect(c);
+        Keys.reload();
+        ok(Keys.DEEPL.read(c).isEmpty() && Global.dlApps(c).isEmpty() && K1.equals(Tts.key(c)) && !prefsDump().contains("deepl_enc"), "dl off " + prefsDump());
 
         System.out.println("pass=" + pass + " fail=" + fail);
         System.exit(fail > 0 ? 1 : 0);

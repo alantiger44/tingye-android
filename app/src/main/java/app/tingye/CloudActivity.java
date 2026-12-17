@@ -51,6 +51,7 @@ public class CloudActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Crash.install(this);
         int bg = Color.rgb(14, 17, 23);
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);

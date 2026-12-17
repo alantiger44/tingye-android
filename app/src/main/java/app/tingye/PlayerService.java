@@ -49,6 +49,8 @@ public class PlayerService extends Service {
     static volatile PlayerService inst;
     /** 听页内朗读最近一次实际用的声音（给云端声音页和诊断看） */
     static volatile String lastEngine = "";
+    /** 听页内朗读最近一次出错的原因（诊断用，不含正文） */
+    static volatile String lastError = "";
     /** 这一轮朗读里云端失败过：之后都用本机声音（只切换一次，不来回切） */
     private volatile boolean fellBack;
     private SysVoice local;
@@ -127,6 +129,7 @@ public class PlayerService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Crash.install(this);
         main = new Handler(Looper.getMainLooper());
         rate = Tts.prefs(this).getFloat("rate", 1f);
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -637,6 +640,7 @@ public class PlayerService extends Service {
                     if (v0 == it.ver && g0 == Tts.ver) it.pcm = pcm;   // 合成期间换了声音：这段作废，重新合成
                 } catch (Exception e) {
                     it.error = Tts.message(e);
+                    lastError = it.error;
                 } finally {
                     it.loading = false;
                     wakeWriter();

@@ -252,7 +252,9 @@ public class Sim {
     c = say("秋元康《あきもとやすし》がアイドル（あいどる）を作った。", "jpn", BOOKS_UID);
     ok(clean(c), "done");
     String tr = String.join("|", Translation.CALLS);
-    ok(tr.contains("偶像") && !tr.contains("あきもとやすし") && !tr.contains("アイドル"), "glossary+ruby before translate: " + tr);
+    // V6 Alpha 4：词典里的词翻译前换成记号保护起来（翻译器看不到原词），翻完填回译法
+    ok(tr.contains("ZQX") && !tr.contains("あきもとやすし") && !tr.contains("アイドル") && !tr.contains("秋元康"), "glossary protected + ruby before translate: " + tr);
+    ok(TextToSpeech.CALLS.stream().anyMatch(x -> x.contains("偶像") && x.contains("秋元康")) && TextToSpeech.CALLS.stream().noneMatch(x -> x.contains("ZQX")), "glossary restored in speech: " + TextToSpeech.CALLS);
     ok(Math.abs(TextToSpeech.LAST_RATE - 1.25f) < 0.001, "fixed speed " + TextToSpeech.LAST_RATE);
 
     System.out.println("27 诊断统计");
@@ -320,6 +322,89 @@ public class Sim {
     long dms = System.currentTimeMillis() - td;
     ok(dc[0] != null && clean(dc[0]) && dc[0].bytes > 0 && dms < 2500 && last().getString("note").contains("断开"), "disconnect " + dms + " ms " + last());
     Tts.mode = "fail"; Tts.delayMs = 0;
+
+    System.out.println("33 专名记号被翻译器弄丢：改用词典直接替换再翻一次，不漏读");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "gloss", "小泉今日子=小泉今日子");
+    Translation.DROP.set(1);
+    c = say("小泉今日子はトップアイドルでした。", "jpn", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0 && last().getString("note").contains("专名保护没成功"), "fallback note " + last());
+    ok(Translation.CALLS.size() == 2 && Translation.CALLS.get(1).contains("小泉今日子") && TextToSpeech.CALLS.stream().noneMatch(x -> x.contains("ZQX")), "retranslated " + Translation.CALLS);
+
+    System.out.println("34 标题方框、破折号署名行不读");
+    ok(!Txt.clean("□アイドルを飛び出すアイドル達", true).contains("□") && Txt.clean("——KYON2、薬師丸、聖子", true).startsWith("KYON2")
+            && Txt.clean("天野・春子", true).contains("・") && Txt.clean("1983年★17でした", true).contains("1983年"), "bullets " + Txt.clean("——KYON2、薬師丸、聖子", true));
+
+    // DeepL：假的系统加密和假的 DeepL
+    Keys.box = new Keys.Box() {
+      public String seal(String al, String p) { return "v1:" + new StringBuilder(p).reverse(); }
+      public String open(String al, String s2) { return new StringBuilder(s2.substring(3)).reverse().toString(); }
+      public void forget(String al) {}
+    };
+    final List<String> dlCalls = Collections.synchronizedList(new ArrayList<>());
+    final String[] dlMode = {"ok"};
+    Dl.net = new Dl.Net() {
+      public String translate(Dl.Call call, String key, String src, String text, boolean xml, int readMs) throws java.io.IOException {
+        dlCalls.add(src + "|" + xml + "|" + text);
+        if ("quota".equals(dlMode[0])) throw new Dl.Fail(456, "quota", Dl.reason(456, ""));
+        if ("net".equals(dlMode[0])) throw new java.net.UnknownHostException("api-free.deepl.com");
+        String keep = xml ? text.replaceAll("(?s).*?(<x>[^<]*</x>)?", "$1") : "";
+        return "深度翻译：" + text.length() + "字" + keep;
+      }
+      public long[] usage(Dl.Call call, String key) { return new long[]{1234, 500000}; }
+    };
+
+    System.out.println("35 DeepL：允许的 App 用 DeepL 翻译，不需要本机翻译包");
+    fresh(true, false);   // 没下载任何翻译包
+    Keys.reload(); Dl.resetForTest();
+    Keys.DEEPL.write(svc, "fake-deepl-key:fx");
+    Global.setDlApp(svc, Global.PLAY_BOOKS, true);
+    dlCalls.clear(); dlMode[0] = "ok";
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0 && "DeepL 云端".equals(last().getString("tr")) && Translation.CALLS.isEmpty() && dlCalls.size() >= 1 && dlCalls.get(0).startsWith("JA|false|"), "deepl used " + last() + " " + dlCalls);
+    ok(TingyeTtsService.recent().length() >= 1 && TingyeTtsService.recent().getJSONObject(TingyeTtsService.recent().length() - 1).getString("eng").equals("DeepL"), "recent has deepl");
+    ok(!Global.log(svc).toString().contains("アイドル"), "request log has no source text");
+
+    System.out.println("36 DeepL 词典：词典里的词用保留标签包起来，翻完去掉标签");
+    fresh(true, false);
+    Keys.reload(); Dl.resetForTest(); Keys.DEEPL.write(svc, "fake-deepl-key:fx"); Global.setDlApp(svc, Global.PLAY_BOOKS, true);
+    Global.set(svc, "gloss", "あまちゃん=《海女》");
+    dlCalls.clear();
+    c = say("宮藤官九郎の「あまちゃん」です。", "jpn", BOOKS_UID);
+    ok(clean(c) && dlCalls.size() == 1 && dlCalls.get(0).contains("|true|") && dlCalls.get(0).contains("<x>《海女》</x>") && !dlCalls.get(0).contains("あまちゃん"), "xml glossary " + dlCalls);
+    ok(TextToSpeech.CALLS.stream().anyMatch(x -> x.contains("《海女》")) && TextToSpeech.CALLS.stream().noneMatch(x -> x.contains("<x>")), "tags stripped " + TextToSpeech.CALLS);
+
+    System.out.println("37 DeepL 额度用完：这次改用本机翻译；之后一段时间不再试 DeepL");
+    fresh(true, false, "ja", "zh");
+    Keys.reload(); Dl.resetForTest(); Keys.DEEPL.write(svc, "fake-deepl-key:fx"); Global.setDlApp(svc, Global.PLAY_BOOKS, true);
+    dlCalls.clear(); dlMode[0] = "quota";
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0 && last().getString("note").contains("DeepL 失败") && last().getString("tr").contains("本机") && !Translation.CALLS.isEmpty(), "quota fallback " + last());
+    int before = dlCalls.size();
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(clean(c) && dlCalls.size() == before && last().getString("tr").startsWith("本机"), "paused after quota: " + dlCalls.size());
+
+    System.out.println("38 DeepL 断网又没有本机翻译包：如实报错，不读原文冒充");
+    fresh(true, false);
+    Keys.reload(); Dl.resetForTest(); Keys.DEEPL.write(svc, "fake-deepl-key:fx"); Global.setDlApp(svc, Global.PLAY_BOOKS, true);
+    dlMode[0] = "net";
+    c = say(JA, "jpn", BOOKS_UID);
+    ok(c.dones + c.errors == 1 && last().getString("err").contains("DeepL") && last().getString("err").contains("翻译包"), "no models " + last());
+    dlMode[0] = "ok";
+
+    System.out.println("39 没允许的 App 不用 DeepL");
+    fresh(true, false, "ja", "zh");
+    Keys.reload(); Dl.resetForTest(); Keys.DEEPL.write(svc, "fake-deepl-key:fx");
+    dlCalls.clear();
+    PackageManager.UIDS.put(10300, "com.other.reader");
+    c = say(JA, "jpn", 10300);
+    ok(clean(c) && dlCalls.isEmpty() && !Translation.CALLS.isEmpty(), "not allowed → local");
+
+    System.out.println("40 最近翻译对照最多 20 条");
+    for (int i = 0; i < 25; i++) TingyeTtsService.recentAdd("x", "ja", "原文" + i, "译文" + i, "本机");
+    ok(TingyeTtsService.recent().length() == 20 && TingyeTtsService.recent().getJSONObject(19).getString("src").equals("原文24"), "ring 20");
+    TingyeTtsService.clearRecent();
+    ok(TingyeTtsService.recent().length() == 0, "cleared");
 
     System.out.println("pass=" + pass + " fail=" + fail);
     System.exit(fail > 0 ? 1 : 0);

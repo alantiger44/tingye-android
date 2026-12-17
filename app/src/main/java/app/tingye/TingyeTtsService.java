@@ -52,12 +52,43 @@ public class TingyeTtsService extends TextToSpeechService {
     private long lastNotice;
     /** 一段云端合成最多等多久；超过就这次请求改用本机声音 */
     static int FISH_CAP_MS = 25_000;
+    /** DeepL 一段最多等多久 */
+    static int DL_READ_MS = 12_000;
     private static final ExecutorService FISH = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "tingye-fish");
         t.setDaemon(true);
         return t;
     });
     private long lastLocalToast;
+    /** 最近翻译对照：最多 20 条原文和译文，只在内存里（不写文件、不进诊断报告），听页进程结束就没了 */
+    private static final ArrayDeque<org.json.JSONObject> RECENT = new ArrayDeque<>();
+    static int RECENT_MAX = 20;
+
+    static void recentAdd(String app, String lang, String src, String zh, String engine) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject().put("t", System.currentTimeMillis()).put("app", app).put("lang", lang)
+                    .put("src", src.length() > 400 ? src.substring(0, 400) : src).put("zh", zh.length() > 400 ? zh.substring(0, 400) : zh).put("eng", engine);
+            synchronized (RECENT) {
+                RECENT.addLast(o);
+                while (RECENT.size() > RECENT_MAX) RECENT.removeFirst();
+            }
+        } catch (org.json.JSONException ignored) {
+        }
+    }
+
+    static org.json.JSONArray recent() {
+        org.json.JSONArray a = new org.json.JSONArray();
+        synchronized (RECENT) {
+            for (org.json.JSONObject o : RECENT) a.put(o);
+        }
+        return a;
+    }
+
+    static void clearRecent() {
+        synchronized (RECENT) {
+            RECENT.clear();
+        }
+    }
     /** 短期翻译缓存（只在内存里，30 分钟过期，最多 300 条） */
     private final Map<String, Object[]> cache = new LinkedHashMap<String, Object[]>(64, 0.75f, true) {
         @Override
@@ -65,6 +96,12 @@ public class TingyeTtsService extends TextToSpeechService {
             return size() > 300;
         }
     };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        Crash.install(this);
+    }
 
     @Override
     public void onDestroy() {
@@ -264,23 +301,34 @@ public class TingyeTtsService extends TextToSpeechService {
     private final class TranslateFeed implements Feed {
         final String lang;
         final List<String> src;
+        final List<String[]> gloss;
         final Global.Rec r;
         final Out out;
         final ArrayDeque<String> ready = new ArrayDeque<>();
         int i;
+        /** 这次请求用 DeepL（失败一次就改用本机翻译，不再切回） */
+        boolean dl;
         com.google.android.gms.tasks.Task<String> pending;
+        Txt.Guard pendingGuard;
+        Future<String> dlPending;
         int pendingAt = -1;
 
-        TranslateFeed(String lang, List<String> src, Out out) {
+        TranslateFeed(String lang, List<String> src, List<String[]> gloss, boolean dl, Out out) {
             this.lang = lang;
             this.src = src;
+            this.gloss = gloss;
+            this.dl = dl;
             this.out = out;
             this.r = out.r;
         }
 
+        private String key(String chunk) {
+            return (dl ? "dl|" : "mt|") + lang + "|" + chunk;
+        }
+
         private String cached(String chunk) {
             synchronized (cache) {
-                Object[] hit = cache.get(lang + "|" + chunk);
+                Object[] hit = cache.get(key(chunk));
                 if (hit != null && System.currentTimeMillis() - (Long) hit[1] < 30 * 60_000L) return (String) hit[0];
             }
             return null;
@@ -288,28 +336,99 @@ public class TingyeTtsService extends TextToSpeechService {
 
         private void prefetch(int k) {
             if (k >= src.size() || cached(src.get(k)) != null) return;
+            final String chunk = src.get(k);
             try {
-                pending = Mt.submit(lang, src.get(k));
+                if (dl) {
+                    dlPending = FISH.submit(() -> Dl.translate(TingyeTtsService.this, lang, chunk, gloss, DL_READ_MS));
+                } else {
+                    pendingGuard = Txt.protect(chunk, gloss);
+                    pending = Mt.submit(lang, pendingGuard.text);
+                }
                 pendingAt = k;
             } catch (Throwable e) {
                 pending = null;
+                dlPending = null;
+            }
+        }
+
+        /** 等 DeepL 的结果；停止时返回 null */
+        private String awaitDl(Future<String> f) throws Exception {
+            long end = SystemClock.elapsedRealtime() + DL_READ_MS + 3000;
+            while (true) {
+                if (out.stopped()) {
+                    f.cancel(true);
+                    return null;
+                }
+                try {
+                    return f.get(100, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException e) {
+                    if (SystemClock.elapsedRealtime() > end) {
+                        f.cancel(true);
+                        throw new Dl.Fail(0, "timeout", "DeepL 超时没有返回");
+                    }
+                } catch (ExecutionException e) {
+                    Throwable c = e.getCause();
+                    throw c instanceof Exception ? (Exception) c : e;
+                }
             }
         }
 
         private String translate(int k) throws TranslateFail {
             String chunk = src.get(k), hit = cached(chunk);
-            if (hit != null) return hit;
+            if (hit != null) {
+                if (r.tr.isEmpty()) r.tr = dl ? "DeepL 云端" : "本机 ML Kit";
+                return hit;
+            }
             long t = SystemClock.elapsedRealtime();
+            if (dl) {
+                try {
+                    Future<String> f = (pendingAt == k && dlPending != null) ? dlPending
+                            : FISH.submit(() -> Dl.translate(TingyeTtsService.this, lang, chunk, gloss, DL_READ_MS));
+                    String zh = awaitDl(f);
+                    r.mt += SystemClock.elapsedRealtime() - t;
+                    if (zh == null) return "";   // 已停止
+                    zh = Txt.tidyZh(zh);
+                    if (zh.isEmpty()) throw new Dl.Fail(200, "bad", "DeepL 返回了空译文");
+                    synchronized (cache) {
+                        cache.put(key(chunk), new Object[]{zh, System.currentTimeMillis()});
+                    }
+                    r.tr = "DeepL 云端";
+                    recentAdd(r.app, lang, chunk, zh, "DeepL");
+                    return zh;
+                } catch (Exception e) {
+                    // DeepL 不行（断网、额度用完、Key 失效）：这次请求改用本机翻译
+                    dl = false;
+                    dlPending = null;
+                    pendingAt = -1;
+                    String why = e instanceof java.io.IOException ? Dl.message(e) : String.valueOf(e.getMessage());
+                    r.note = "DeepL 失败（" + why + "），已改用本机翻译";
+                    r.tr = r.tr.isEmpty() ? "本机 ML Kit（DeepL 失败后）" : r.tr + " → 本机 ML Kit";
+                    if (!Mt.ready(lang)) {
+                        r.mt += SystemClock.elapsedRealtime() - t;
+                        throw new TranslateFail("DeepL 失败（" + why + "），手机里也没有" + Global.langName(lang) + "翻译包");
+                    }
+                }
+            }
             String err = "";
             for (int a = 0; a < 2; a++) {
                 try {
-                    com.google.android.gms.tasks.Task<String> task = (a == 0 && pendingAt == k && pending != null) ? pending : Mt.submit(lang, chunk);
-                    String zh = Txt.tidyZh(Mt.await(task, 10_000));
+                    boolean usePending = a == 0 && pendingAt == k && pending != null && pendingGuard != null;
+                    Txt.Guard gd = usePending ? pendingGuard : Txt.protect(chunk, gloss);
+                    com.google.android.gms.tasks.Task<String> task = usePending ? pending : Mt.submit(lang, gd.text);
+                    String zh = Txt.restore(Mt.await(task, 10_000), gd);
+                    if (zh == null) {
+                        // 专名记号被翻译器弄丢了：用老办法（词典直接换成译法）再翻一次，保证不漏读
+                        zh = Mt.await(Mt.submit(lang, Txt.applyGlossary(chunk, gloss)), 10_000);
+                        r.note = (r.note.isEmpty() ? "" : r.note + "；") + "专名保护没成功，这段改用词典直接替换";
+                    }
+                    zh = Txt.tidyZh(zh);
                     r.mt += SystemClock.elapsedRealtime() - t;
                     synchronized (cache) {
-                        cache.put(lang + "|" + chunk, new Object[]{zh, System.currentTimeMillis()});
+                        cache.put(key(chunk), new Object[]{zh, System.currentTimeMillis()});
                     }
-                    if (a > 0) r.note = "翻译第一次失败（" + err + "），重试成功";
+                    if (a > 0) r.note = (r.note.isEmpty() ? "" : r.note + "；") + "翻译第一次失败（" + err + "），重试成功";
+                    if (r.tr.isEmpty()) r.tr = "本机 ML Kit";
+                    recentAdd(r.app, lang, chunk, zh, "本机");
                     return zh;
                 } catch (Throwable e) {
                     err = Mt.reason(e);
@@ -657,7 +776,9 @@ public class TingyeTtsService extends TextToSpeechService {
                     "听页目前只能把日语和英语翻译成中文。", TextToSpeech.ERROR_INVALID_REQUEST);
             return;
         }
-        if (!Mt.ready(lang)) {
+        // DeepL：用户在听页里连接并允许了这个 App，才用云端翻译；没下载翻译包也能用
+        boolean dl = Dl.usable(this, r.app);
+        if (!Mt.ready(lang) && !dl) {
             boolean noZh = !Mt.downloaded(false).contains("zh");
             if ("orig".equals(p.onMissing)) {
                 r.note = Global.langName(lang) + "翻译包未下载，改读原文";
@@ -669,9 +790,8 @@ public class TingyeTtsService extends TextToSpeechService {
                     TextToSpeech.ERROR_NOT_INSTALLED_YET);
             return;
         }
-        // 个人词典：翻译前把原词换成指定译法
-        String src = Txt.applyGlossary(text, Txt.parseGlossary(p.gloss));
-        TranslateFeed feed = new TranslateFeed(lang, Txt.chunks(src, 60, 200), out);
+        // 个人词典：本机翻译用记号保护专名，DeepL 用保留标签，翻完都填回你指定的译法
+        TranslateFeed feed = new TranslateFeed(lang, Txt.chunks(text, 60, 200), Txt.parseGlossary(p.gloss), dl, out);
         feed.prefetch(0);
         if (speak(v, feed)) out.done();
     }

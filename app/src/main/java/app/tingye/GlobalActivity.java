@@ -56,6 +56,7 @@ public class GlobalActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Crash.install(this);
         int bg = Color.rgb(14, 17, 23);
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
@@ -70,6 +71,8 @@ public class GlobalActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setAllowContentAccess(false);
         web.addJavascriptInterface(new Gx(), "Gx");
+        // 让页面里的确认框能正常弹出（以前没设置，确认框一律当成“取消”）
+        web.setWebChromeClient(new android.webkit.WebChromeClient());
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -84,6 +87,13 @@ public class GlobalActivity extends Activity {
         String sec = getIntent() == null ? null : getIntent().getStringExtra("section");
         web.loadUrl(PAGE + ("models".equals(sec) ? "#models" : ""));
         if (!Global.prefs(this).contains("probe")) probe();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // 退出设置页：正在进行的 DeepL 连接测试作废，迟到的结果不改设置
+        if (isFinishing()) Dl.cancel();
     }
 
     @Override
@@ -200,6 +210,22 @@ public class GlobalActivity extends Activity {
         fish.put("apps", apps);
         o.put("fish", fish);
 
+        // DeepL 云端翻译：连接状态（Key 只给末 4 位）和每个 App 的授权
+        JSONObject dl = Dl.status(c);
+        Set<String> dlOn = Global.dlApps(c);
+        JSONObject seen2 = Global.apps(c);
+        if (!seen2.has(Global.PLAY_BOOKS) && !Global.version(c, Global.PLAY_BOOKS).isEmpty()) seen2.put(Global.PLAY_BOOKS, 0);
+        for (String a : dlOn) if (!seen2.has(a)) seen2.put(a, 0);
+        JSONArray dApps = new JSONArray();
+        for (java.util.Iterator<String> it = seen2.keys(); it.hasNext(); ) {
+            String a = it.next();
+            if (a.equals(getPackageName()) || a.startsWith("uid:")) continue;
+            dApps.put(new JSONObject().put("pkg", a).put("label", Global.label(c, a)).put("on", dlOn.contains(a)).put("seen", Global.seenApp(c, a)));
+        }
+        dl.put("apps", dApps);
+        o.put("dl", dl);
+        Dl.refreshUsage(c);
+
         JSONObject d = new JSONObject();
         d.put("count", Global.prefs(c).getInt("count", 0));
         d.put("recursion", Global.prefs(c).getInt("recursion", 0));
@@ -236,7 +262,7 @@ public class GlobalActivity extends Activity {
         return new JSONObject()
                 .put("maker", Build.MANUFACTURER).put("model", Build.MODEL)
                 .put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
-                .put("app", Global.version(this, getPackageName())).put("code", code).put("stage", "V6 Alpha 3")
+                .put("app", Global.version(this, getPackageName())).put("code", code).put("stage", "V6 Alpha 4")
                 .put("books", Global.version(this, Global.PLAY_BOOKS));
     }
 
@@ -695,6 +721,60 @@ public class GlobalActivity extends Activity {
         }, "tingye-test").start();
     }
 
+    /**
+     * 诊断包：脱敏报告 + 闪退记录 + 听页内朗读状态 + 原始状态数据。
+     * withRecent：用户勾选后才附上最近翻译对照和个人词典（含书的原文和译文）。任何地方出现的 Key 都换成末 4 位。
+     */
+    private String diagPack(boolean withRecent) throws JSONException {
+        StringBuilder b = new StringBuilder(report());
+        b.append("\n\n——闪退记录——\n").append(Crash.read(this));
+        b.append("\n\n——听页内朗读——\n最近用的声音：").append(PlayerService.lastEngine.isEmpty() ? "还没有记录" : PlayerService.lastEngine)
+                .append("\n最近错误：").append(PlayerService.lastError.isEmpty() ? "无" : PlayerService.lastError)
+                .append("\n云端声音：").append(Tts.key(this).isEmpty() ? "未连接" : "已连接（Key " + Keys.how(this) + "）")
+                .append("；当前音色：").append(Tts.name(this, Tts.cur(this)))
+                .append("；连接测试：").append(Cloud.status().optString("state")).append(' ').append(Cloud.status().optString("msg"));
+        JSONObject st = state();
+        JSONObject dl = st.optJSONObject("dl");
+        if (dl != null) dl.remove("draft");
+        JSONObject p = st.optJSONObject("p");
+        if (p != null && !withRecent) p.put("gloss", "（个人词典 " + Txt.parseGlossary(Global.load(this).gloss).size() + " 条，未附上）");
+        b.append("\n\n——原始状态数据（JSON）——\n").append(st.toString(1));
+        if (withRecent) {
+            b.append("\n\n——最近翻译对照（含原文和译文，用户勾选后附上）——\n");
+            JSONArray rec = TingyeTtsService.recent();
+            SimpleDateFormat f = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
+            if (rec.length() == 0) b.append("没有记录\n");
+            for (int i = 0; i < rec.length(); i++) {
+                JSONObject x = rec.getJSONObject(i);
+                b.append(i + 1).append(". ").append(f.format(new Date(x.optLong("t")))).append(" · ").append(x.optString("lang")).append(" · ").append(x.optString("eng"))
+                        .append("\n原文：").append(x.optString("src")).append("\n译文：").append(x.optString("zh")).append("\n");
+            }
+        }
+        String out = b.toString();
+        for (String k : new String[]{Tts.key(this), Keys.DEEPL.read(this)})
+            if (k != null && k.length() >= 8) out = out.replace(k, Keys.mask(k));
+        return out;
+    }
+
+    private static final int SAVE_DIAG = 4201;
+    private volatile String pendingDiag;
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != SAVE_DIAG) return;
+        String text = pendingDiag;
+        pendingDiag = null;
+        if (res != RESULT_OK || data == null || data.getData() == null || text == null) return;
+        try (java.io.OutputStream o = getContentResolver().openOutputStream(data.getData())) {
+            if (o == null) throw new java.io.IOException("打不开文件");
+            o.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            toast("诊断包已保存，可以把这个文件发给开发者");
+        } catch (Exception e) {
+            toast("保存失败：" + e.getClass().getSimpleName());
+        }
+    }
+
     /** 脱敏报告：不含正文、译文、密钥 */
     private String report() throws JSONException {
         JSONObject s = state();
@@ -726,6 +806,13 @@ public class GlobalActivity extends Activity {
         JSONArray apps = fish.getJSONArray("apps");
         for (int i = 0; i < apps.length(); i++)
             if (apps.getJSONObject(i).optBoolean("on")) b.append(apps.getJSONObject(i).optString("pkg")).append(' ');
+        b.append('\n');
+        JSONObject dls = s.getJSONObject("dl");
+        b.append("DeepL 云端翻译：").append(dls.optBoolean("connected") ? "已连接（免费版，Key " + Keys.DEEPL.storage(this) + "）" : "未连接")
+                .append(dls.optLong("limit") > 0 ? "；本月已用 " + dls.optLong("used") + " / " + dls.optLong("limit") + " 字" : "")
+                .append(dls.optString("paused").isEmpty() ? "" : "；暂停中：" + dls.optString("paused")).append("；允许的 App：");
+        JSONArray dap = dls.getJSONArray("apps");
+        for (int i = 0; i < dap.length(); i++) if (dap.getJSONObject(i).optBoolean("on")) b.append(dap.getJSONObject(i).optString("pkg")).append(' ');
         b.append('\n');
         b.append("听页内朗读最近用的声音：").append(PlayerService.lastEngine.isEmpty() ? (Cloud.lastEngine.isEmpty() ? "还没有记录" : Cloud.lastEngine + "（试听）") : PlayerService.lastEngine).append('\n');
         b.append("云端连接测试：").append(Cloud.status().optString("state")).append(' ').append(Cloud.status().optString("kind")).append('\n');
@@ -805,6 +892,126 @@ public class GlobalActivity extends Activity {
         @JavascriptInterface
         public boolean set(String k, String v) {
             return ok() && Global.set(GlobalActivity.this, k, v);
+        }
+
+        // ---------- DeepL 云端翻译 ----------
+
+        @JavascriptInterface
+        public void dlDraft(String t) {
+            if (ok()) Dl.draft = t == null ? "" : (t.length() > 300 ? t.substring(0, 300) : t);
+        }
+
+        /** 只在用户点「粘贴」时读剪贴板 */
+        @JavascriptInterface
+        public void dlPaste() {
+            if (!ok()) return;
+            runOnUiThread(() -> {
+                String text = "";
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    ClipData d = cm == null ? null : cm.getPrimaryClip();
+                    if (d != null && d.getItemCount() > 0) {
+                        CharSequence cs = d.getItemAt(0).coerceToText(GlobalActivity.this);
+                        text = cs == null ? "" : cs.toString();
+                    }
+                } catch (RuntimeException ignored) {
+                }
+                if (text.trim().isEmpty()) {
+                    Toast.makeText(GlobalActivity.this, "剪贴板是空的：先在 DeepL 官网复制 Key", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                web.evaluateJavascript("window.onDlPaste&&window.onDlPaste(" + JSONObject.quote(Dl.clean(text)) + ")", null);
+            });
+        }
+
+        /** Key 显示出来的时候不允许截屏、录屏 */
+        @JavascriptInterface
+        public void dlReveal(boolean on) {
+            if (!ok()) return;
+            runOnUiThread(() -> {
+                if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            });
+        }
+
+        @JavascriptInterface
+        public void dlSite(String which) {
+            if (!ok()) return;
+            String url = "keys".equals(which) ? Dl.SITE_KEYS : Dl.SITE_SIGNUP;
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                } catch (android.content.ActivityNotFoundException e) {
+                    Toast.makeText(GlobalActivity.this, "手机上没有浏览器，请手动打开 deepl.com", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean dlTest(String typed) {
+            return ok() && Dl.test(GlobalActivity.this, typed);
+        }
+
+        @JavascriptInterface
+        public void dlCancel() {
+            if (ok()) Dl.cancel();
+        }
+
+        /** 某个 App 用不用 DeepL：开启前要用户确认；Google Play 图书要先点过一次朗读 */
+        @JavascriptInterface
+        public void dlApp(String pkg, boolean on) {
+            if (!ok() || pkg == null) return;
+            if (!on) {
+                Global.setDlApp(GlobalActivity.this, pkg, false);
+                return;
+            }
+            if (!Global.seenApp(GlobalActivity.this, pkg)) {
+                toast(Global.PLAY_BOOKS.equals(pkg) ? "先在 Google Play 图书点一次朗读，再回来授权。" : "这个 App 还没调用过听页，先用它朗读一次");
+                return;
+            }
+            String name = Global.label(GlobalActivity.this, pkg);
+            runOnUiThread(() -> new android.app.AlertDialog.Builder(GlobalActivity.this)
+                    .setTitle("让「" + name + "」用 DeepL 翻译？")
+                    .setMessage("「" + name + "」朗读时，原文会发到 DeepL 翻成中文（用你自己的免费额度）。DeepL 失败、额度用完或断网时自动改用本机翻译。可以随时关闭。")
+                    .setPositiveButton("允许", (d, w) -> Global.setDlApp(GlobalActivity.this, pkg, true))
+                    .setNegativeButton("取消", null)
+                    .show());
+        }
+
+        @JavascriptInterface
+        public void dlOff() {
+            if (!ok()) return;
+            runOnUiThread(() -> new android.app.AlertDialog.Builder(GlobalActivity.this)
+                    .setTitle("断开 DeepL？")
+                    .setMessage("会删掉这台手机上保存的 DeepL Key，关掉所有 App 的 DeepL 授权。之后只用本机翻译。")
+                    .setPositiveButton("断开", (d, w) -> Dl.disconnect(GlobalActivity.this))
+                    .setNegativeButton("取消", null)
+                    .show());
+        }
+
+        // ---------- 最近翻译对照（只在内存里） ----------
+
+        @JavascriptInterface
+        public String recent() {
+            return ok() ? TingyeTtsService.recent().toString() : "[]";
+        }
+
+        @JavascriptInterface
+        public void clearRecent() {
+            if (ok()) TingyeTtsService.clearRecent();
+        }
+
+        /** 加一条「原词=译法」到个人词典末尾 */
+        @JavascriptInterface
+        public String addGloss(String a, String b) {
+            if (!ok() || a == null || b == null) return "";
+            a = a.replaceAll("[=\\r\\n]", "").trim();
+            b = b.replaceAll("[=\\r\\n]", "").trim();
+            if (a.isEmpty() || b.isEmpty() || a.length() > 40 || b.length() > 40) return "原词和译法都要填，各不超过 40 个字";
+            String g = Global.load(GlobalActivity.this).gloss;
+            for (String[] e : Txt.parseGlossary(g)) if (e[0].equals(a)) return "词典里已经有「" + a + "」了";
+            String next = (g == null || g.isEmpty() ? "" : g.replaceAll("\\s+$", "") + "\n") + a + "=" + b;
+            return Global.set(GlobalActivity.this, "gloss", next) ? "ok" : "词典太长，保存失败";
         }
 
         @JavascriptInterface
@@ -908,10 +1115,54 @@ public class GlobalActivity extends Activity {
             }
         }
 
+        /** 用系统分享发出诊断包（文字形式，可以发到和开发者的对话、邮件、微信） */
+        @JavascriptInterface
+        public void shareDiag(boolean withRecent) {
+            if (!ok()) return;
+            try {
+                String text = diagPack(withRecent);
+                runOnUiThread(() -> {
+                    Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "听页安卓诊断包 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date()))
+                            .putExtra(Intent.EXTRA_TEXT, text);
+                    try {
+                        startActivity(Intent.createChooser(i, "发送诊断包"));
+                    } catch (android.content.ActivityNotFoundException e) {
+                        Toast.makeText(GlobalActivity.this, "没有可以分享的 App，请用「保存诊断包到文件」", Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Throwable e) {
+                toast("生成诊断包失败：" + Mt.reason(e));
+            }
+        }
+
+        /** 保存成 .txt 文件（用户自己选位置），方便当附件发送 */
+        @JavascriptInterface
+        public void saveDiag(boolean withRecent) {
+            if (!ok()) return;
+            try {
+                pendingDiag = diagPack(withRecent);
+                String name = "听页诊断_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(new Date()) + ".txt";
+                runOnUiThread(() -> {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TITLE, name);
+                    try {
+                        startActivityForResult(i, SAVE_DIAG);
+                    } catch (android.content.ActivityNotFoundException e) {
+                        pendingDiag = null;
+                        Toast.makeText(GlobalActivity.this, "手机不支持选择保存位置，请用「分享诊断包」", Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Throwable e) {
+                toast("生成诊断包失败：" + Mt.reason(e));
+            }
+        }
+
         @JavascriptInterface
         public void reset() {
             if (!ok()) return;
             Global.reset(GlobalActivity.this);
+            Crash.clear(GlobalActivity.this);
             tests.clear();
         }
     }
