@@ -25,6 +25,8 @@ final class Global {
     static final String SAMPLE_ZH = "这是听页全局翻译朗读的中文声音测试，一九八三年。";
     static final String PROMPT = "听页翻译朗读引擎已成功接入。";
     static final String PLAY_BOOKS = "com.google.android.apps.books";
+    /** 云端连接断开或更换 Key 的次数：正在进行的云端合成据此作废（同一进程内共享） */
+    static volatile int cloudEpoch = 0;
     private static final int KEEP = 30;
 
     static SharedPreferences prefs(Context c) {
@@ -115,6 +117,16 @@ final class Global {
         if (on) s.add(pkg);
         else s.remove(pkg);
         prefs(c).edit().putString("fishApps", String.join(",", s)).apply();
+    }
+
+    /** 断开云端连接时：所有 App 的云端授权一起关掉 */
+    static void clearFishApps(Context c) {
+        prefs(c).edit().putString("fishApps", "").commit();
+    }
+
+    /** 某个 App 有没有调用过听页引擎（Google Play 图书授权前要先点一次朗读） */
+    static boolean seenApp(Context c, String pkg) {
+        return apps(c).has(pkg);
     }
 
     /** ISO 三字母或两字母语种 → 两字母 */

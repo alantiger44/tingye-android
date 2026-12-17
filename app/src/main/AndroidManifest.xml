@@ -73,6 +73,14 @@
             android:label="全局翻译朗读" />
 
         <!-- 回答系统的询问：支持哪些语言、试听句子、去哪里下载翻译包。没有界面 -->
+        <!-- 云端声音（Fish Audio）设置：只在听页内部打开 -->
+        <activity
+            android:name=".CloudActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
+            android:exported="false"
+            android:label="云端声音"
+            android:windowSoftInputMode="adjustResize" />
+
         <activity
             android:name=".TtsCheckActivity"
             android:excludeFromRecents="true"

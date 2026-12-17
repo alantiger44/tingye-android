@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>云端声音</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #0e1117; color: #f3f3f5; font: 16px/1.6 system-ui, "Noto Sans CJK SC", sans-serif }
+  main { max-width: 640px; margin: 0 auto; padding: 22px 16px 48px }
+  .brand { display: flex; align-items: center; gap: 10px; margin: 4px 0 14px }
+  .brand img { border-radius: 12px }
+  .brand h1 { font-size: 22px; margin: 0; line-height: 1.2; flex: 1 }
+  .brand small { display: block; color: #989fad; font-size: 12.5px; font-weight: 400 }
+  .card { background: #191d25; border: 1px solid #2b303b; border-radius: 16px; padding: 14px 16px; margin: 12px 0 }
+  h2 { font-size: 16px; margin: 0 0 6px; color: #ffa464 }
+  p { margin: 6px 0; color: #b1b6c2 }
+  ol { margin: 6px 0; padding-left: 20px; color: #b1b6c2 } li { margin: 5px 0 }
+  b { color: #f3f3f5 }
+  button { display: block; width: 100%; border: 0; border-radius: 12px; padding: 12px; margin-top: 10px; font: 700 15px/1.2 system-ui, sans-serif; background: #ff9b57; color: #231908 }
+  button.big { padding: 15px; font-size: 17px }
+  button.ghost { background: #222731; color: #f3f3f5; font-weight: 600 }
+  button.warnb { background: #3a2323; color: #ffb3b3; font-weight: 600 }
+  button:disabled { opacity: .5 }
+  .two { display: flex; gap: 8px } .two button { flex: 1 }
+  .small { font-size: 13px; color: #989fad }
+  .keyrow { display: flex; gap: 8px; margin-top: 8px }
+  .keyrow input { flex: 1; min-width: 0; border: 1px solid #2b303b; background: #0e1117; color: #f3f3f5; border-radius: 10px; padding: 11px 10px; font: 15px ui-monospace, monospace }
+  .keyrow button { width: auto; margin: 0; padding: 0 14px; flex: none; font-size: 14px }
+  .status { margin-top: 10px; padding: 10px 12px; border-radius: 12px; font-weight: 650; white-space: pre-wrap }
+  .status.ok { background: #1f3a2a; color: #8ee0ac } .status.fail { background: #3a2323; color: #ffb3b3 }
+  .status.testing { background: #2a2f3a; color: #d6d9e0 } .status.idle { background: #222731; color: #b1b6c2 }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #262b35 }
+  .row:last-child { border-bottom: 0 }
+  .row > span { flex: 1; min-width: 0; color: #d6d9e0 }
+  .row small { display: block; color: #989fad; font-size: 12.5px; overflow-wrap: anywhere }
+  .row button { width: auto; margin: 0; padding: 7px 12px; font-size: 14px; flex: none }
+  .voice { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid #262b35; color: #d6d9e0 }
+  .voice input { width: 20px; height: 20px; accent-color: #ff9b57; flex: none }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 13px; font-weight: 700 }
+  .pill.on { background: #1f3a2a; color: #8ee0ac } .pill.off { background: #2a2f3a; color: #b1b6c2 }
+  .menuBtn { width: auto; margin: 0; padding: 6px 12px; background: #222731; color: #f3f3f5; font-size: 18px }
+  .menu { position: absolute; right: 16px; top: 64px; background: #222731; border: 1px solid #343a47; border-radius: 12px; padding: 4px; z-index: 5; min-width: 180px }
+  .menu button { margin: 2px 0; background: transparent; color: #f3f3f5; text-align: left; font-weight: 600 }
+  .menu button.danger { color: #ff9b9b }
+  [hidden] { display: none !important }
+</style>
+<main>
+  <div class="brand">
+    <img src="logo.png" width="40" height="40" alt="" aria-hidden="true">
+    <h1>云端声音<small>Fish Audio · 只用免费模型 s3-pro-free</small></h1>
+    <button class="menuBtn" id="menuBtn" hidden aria-label="更多">⋯</button>
+  </div>
+  <div class="menu" id="menu" hidden>
+    <button id="mKey">更换 Key</button>
+    <button id="mClone">复刻平静男声（用内置样音）</button>
+    <button id="mCache">清除本机语音缓存</button>
+    <button id="mOff" class="danger">断开连接</button>
+  </div>
+
+  <!-- 已连接 -->
+  <div class="card" id="connected" hidden>
+    <h2>已连接</h2>
+    <div class="row"><span>当前音色<small id="curVoice">—</small></span><span class="pill on">已连接</span></div>
+    <div class="row"><span>Key<small id="mask">—</small></span></div>
+    <div class="two"><button id="listen">试听</button><button class="ghost" id="pickBtn">更换音色</button></div>
+    <div id="picker" hidden>
+      <p class="small">点一下就换。更多声音在首页的「声音库」里添加（全部免费模型）。</p>
+      <div id="voices"></div>
+    </div>
+  </div>
+
+  <!-- 首次连接 / 更换 Key -->
+  <div class="card" id="form" hidden>
+    <h2 id="formTitle">设置云端声音</h2>
+    <ol id="steps">
+      <li>点「打开 Fish Audio 官网」，登录后创建一个 API Key 并复制。</li>
+      <li>回到听页，点「粘贴」，再点「测试并保存」。</li>
+    </ol>
+    <p class="small">已经有 Key 的话直接粘贴。听页只用免费模型 s3-pro-free（Fish 官方标价 0 元，有合理使用限制）。朗读的文字会发到 Fish Audio 合成。Key 只加密保存在这台手机上。</p>
+    <button class="ghost" id="site">打开 Fish Audio 官网</button>
+    <div class="keyrow">
+      <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 Fish Audio API Key">
+      <button class="ghost" id="show">显示</button>
+      <button class="ghost" id="paste">粘贴</button>
+    </div>
+    <button class="big" id="test">测试并保存</button>
+    <div class="two"><button class="ghost" id="cancel" hidden>取消</button><button class="ghost" id="backBtn" hidden>不换了</button></div>
+  </div>
+
+  <div class="status idle" id="status" hidden></div>
+  <button class="ghost" id="useTest" hidden>用声音库的测试音色验证连接</button>
+
+  <!-- Google Play 图书授权 -->
+  <div class="card" id="books" hidden>
+    <h2>Google Play 图书</h2>
+    <div class="row"><span>云端合成<small id="booksHint">—</small></span><span class="pill off" id="booksPill">未开启</span></div>
+    <button id="booksOn" hidden>允许 Google Play 图书使用云端声音</button>
+    <button class="ghost" id="booksOff" hidden>关闭 Google Play 图书的云端声音</button>
+    <button class="ghost" id="openBooks" hidden>打开 Google Play 图书</button>
+    <p class="small">云端默认关闭，只有你在这里允许的 App 才会用云端声音；云端失败时这一段会改用本机中文声音（只切换一次）。</p>
+  </div>
+
+  <div class="card" id="engines">
+    <h2>实际使用的声音</h2>
+    <div class="row"><span>听页内试听<small id="engApp">还没有记录</small></span></div>
+    <div class="row"><span>Google Play 图书朗读<small id="engBooks">还没有记录</small></span></div>
+    <div class="row"><span>Key 保存方式<small id="keyStore">—</small></span></div>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const X = window.Cx;
+let S = null, editing = false, lastSeq = -1, played = -1;
+
+function show(el, on) { el.hidden = !on; }
+function esc(t) { return String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function render() {
+  if (!S) return;
+  const t = S.test || {}, busy = !!t.busy;
+  const formOn = !S.connected || editing;
+  show($("connected"), S.connected && !editing);
+  show($("form"), formOn);
+  show($("menuBtn"), S.connected);
+  $("formTitle").textContent = S.connected ? "更换 Key" : "设置云端声音";
+  show($("backBtn"), S.connected && editing && !busy);
+  show($("cancel"), busy);
+  $("test").disabled = busy;
+  $("test").textContent = busy && t.job === "test" ? "正在测试…" : "测试并保存";
+  $("key").disabled = busy; $("paste").disabled = busy; $("site").disabled = busy;
+  $("listen").disabled = busy;
+  $("listen").textContent = busy && t.job === "listen" ? "正在生成…" : "试听";
+  $("curVoice").textContent = S.voice.name || "还没选音色";
+  $("mask").textContent = S.mask || "—";
+  // 状态行：只显示和当前页面有关的结果
+  const st = $("status");
+  if (t.msg && t.state !== "idle" || (t.state === "idle" && t.kind && t.msg)) {
+    st.hidden = false; st.className = "status " + t.state; st.textContent = t.msg;
+  } else st.hidden = true;
+  show($("useTest"), t.state === "fail" && t.kind === "voice" && formOn && !busy);
+  // 音色列表
+  const list = S.voice.list || [];
+  $("voices").innerHTML = list.length ? list.map(v => '<label class="voice"><input type="radio" name="v" value="' + esc(v.id) + '"' + (v.id === S.voice.cur ? " checked" : "") + '><span>' + esc(v.name) + '</span></label>').join("") : '<p class="small">还没有音色。回首页的「声音库」添加，或在右上角菜单里复刻平静男声。</p>';
+  // 图书
+  const b = S.books || {};
+  show($("books"), S.connected);
+  $("booksPill").textContent = b.allowed ? "已开启" : "未开启";
+  $("booksPill").className = "pill " + (b.allowed ? "on" : "off");
+  $("booksHint").textContent = !b.installed ? "这台手机没有安装 Google Play 图书" : !b.seen ? "先在 Google Play 图书点一次朗读，再回来授权。" : b.allowed ? "Google Play 图书朗读时用云端声音（只在你允许后）" : "已收到 Google Play 图书的朗读请求，可以开启";
+  show($("booksOn"), b.installed && b.seen && !b.allowed);
+  show($("booksOff"), !!b.allowed);
+  show($("openBooks"), !b.seen || !b.installed);
+  $("openBooks").textContent = b.installed ? "打开 Google Play 图书" : "安装 Google Play 图书";
+  $("engApp").textContent = S.engines.app || "还没有记录";
+  $("engBooks").textContent = S.engines.books || "还没有记录";
+  $("keyStore").textContent = S.keyStore;
+  // 新的声音结果：播放一次
+  if (lastSeq < 0) { lastSeq = t.seq; played = t.hasAudio ? -1 : t.seq; }
+  if (t.hasAudio && t.seq !== played) { played = t.seq; X.play(); }
+  if (t.state === "ok" && t.job === "test" && t.seq !== lastSeq) { editing = false; $("key").value = ""; X.draft(""); }
+  lastSeq = t.seq;
+}
+
+function refresh() {
+  try { S = JSON.parse(X.state()); } catch (e) { return; }
+  if (S.draft && !$("key").value && document.activeElement !== $("key")) { $("key").value = S.draft; if (S.connected) editing = true; }
+  render();
+}
+
+$("site").onclick = () => X.openSite(S && S.connected ? "keys" : "start");
+$("paste").onclick = () => X.paste();
+window.onPaste = text => { if (typeof text === "string" && text) { $("key").value = text.trim(); X.draft($("key").value); } };
+$("show").onclick = () => { const k = $("key"), on = k.type === "password"; k.type = on ? "text" : "password"; $("show").textContent = on ? "隐藏" : "显示"; X.reveal(on); };
+$("key").oninput = () => X.draft($("key").value);
+$("test").onclick = () => { if (!X.test($("key").value, false)) return; refresh(); };
+$("useTest").onclick = () => { if (!X.test($("key").value, true)) return; refresh(); };
+$("cancel").onclick = () => { X.cancel(); refresh(); };
+$("backBtn").onclick = () => { editing = false; X.cancel(); $("key").value = ""; X.draft(""); refresh(); };
+$("listen").onclick = () => { X.listen(); refresh(); };
+$("pickBtn").onclick = () => show($("picker"), $("picker").hidden);
+$("voices").onchange = e => { if (e.target.name === "v") { X.setVoice(e.target.value); refresh(); } };
+$("menuBtn").onclick = () => show($("menu"), $("menu").hidden);
+document.addEventListener("click", e => { if (!e.target.closest("#menu") && e.target.id !== "menuBtn") $("menu").hidden = true; });
+$("mKey").onclick = () => { $("menu").hidden = true; editing = true; render(); };
+$("mClone").onclick = () => { $("menu").hidden = true; X.cloneCalm(); };
+$("mCache").onclick = () => { $("menu").hidden = true; X.clearCache(); };
+$("mOff").onclick = () => { $("menu").hidden = true; X.disconnect(); };
+$("booksOn").onclick = () => X.books(true);
+$("booksOff").onclick = () => X.books(false);
+$("openBooks").onclick = () => X.openBooks();
+window.tyRefresh = refresh;
+
+refresh();
+// 测试中每 0.4 秒刷新一次，其它时候 2 秒一次
+(function loop() { refresh(); setTimeout(loop, S && S.test && S.test.busy ? 400 : 2000); })();
+</script>
+</html>

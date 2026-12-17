@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /** Fish Audio 云端合成、声音库与声音复刻。网络调用只在后台线程。一律使用免费模型。 */
@@ -51,7 +52,8 @@ final class Tts {
         return c.getSharedPreferences("tingye", Context.MODE_PRIVATE);
     }
 
-    static String key(Context c) { return prefs(c).getString("key", ""); }
+    /** Fish Audio 的 Key（Android Keystore 加密保存，见 Keys） */
+    static String key(Context c) { return Keys.get(c); }
 
     static String voice(Context c) { return prefs(c).getString("voice", ""); }
 
@@ -140,35 +142,123 @@ final class Tts {
     /** 带 HTTP 状态码的失败，消息已是给用户看的中文。 */
     static final class Fail extends IOException {
         final int code;
+        /** 原因分类：key / perm / voice / quota / rate / server / bad / other */
+        final String kind;
 
         Fail(int code, String message) {
+            this(code, message, "other");
+        }
+
+        Fail(int code, String message, String kind) {
             super(message);
             this.code = code;
+            this.kind = kind;
         }
     }
 
+    /** 按 Fish Audio 实际返回的状态码和说明分类 */
+    static String kind(int code, String detail) {
+        String d = detail == null ? "" : detail.toLowerCase(Locale.ROOT);
+        if (code == 402 || d.matches(".*(credit|balance|quota|insufficient|payment|billing).*")) return "quota";
+        if (code == 401) return "key";
+        if (code == 404 || ((code == 400 || code == 403 || code == 422) && d.matches(".*(reference|model|voice|not found).*"))) return "voice";
+        if (code == 403) return "perm";
+        if (code == 429) return "rate";
+        if (code >= 500) return "server";
+        return "bad";
+    }
+
     static String reason(int code, String detail, boolean free) {
-        if (code == 401) return "Fish Audio 的 Key 无效，请在首页重新设置";
-        if (code == 402) return "免费额度暂时不可用，请稍后再试（听页只用免费模型）";
-        if (code == 403) return "这个 Key 没有权限（创建时请勾选 tts:write）";
-        if (code == 404) return "云端找不到这个声音（可能被作者删除了），请在首页换一个声音";
-        if (code == 429) return "请求太频繁，请稍后再试";
-        if (code >= 500) return "云端繁忙，请稍后重试" + (free ? "（免费模型高峰期会排队）" : "");
-        return "云端合成失败（HTTP " + code + "）" + (detail.isEmpty() ? "" : "：" + detail);
+        switch (kind(code, detail)) {
+            case "quota":
+                return "Fish Audio 账户额度不足，请查看 Fish Audio 账户额度（听页只用免费模型，不会扣费）";
+            case "key":
+                return "Key 无效或已撤销，请在 Fish Audio 官网检查。";
+            case "voice":
+                return "这个账号无法使用当前音色，请换一个声音。";
+            case "perm":
+                return "这个 Key 没有合成权限，请在 Fish Audio 官网检查 Key 的权限。";
+            case "rate":
+                return "Fish Audio 请求太频繁，请稍后重试。";
+            case "server":
+                return "Fish Audio 服务暂时异常（HTTP " + code + "），请稍后重试" + (free ? "（免费模型高峰期会排队）" : "");
+            default:
+                return "Fish Audio 返回错误（HTTP " + code + "）" + (detail.isEmpty() ? "" : "：" + detail);
+        }
+    }
+
+    /** 失败原因的分类，网络问题也分开：timeout / net / ssl / cancel */
+    static String kindOf(Throwable e) {
+        if (e instanceof Fail) return ((Fail) e).kind;
+        if (e instanceof java.net.SocketTimeoutException) return "timeout";
+        if (e instanceof javax.net.ssl.SSLException) return "ssl";
+        if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException
+                || e instanceof java.net.NoRouteToHostException) return "net";
+        if (e instanceof Cancelled) return "cancel";
+        return "other";
     }
 
     static String message(Throwable e) {
         if (e instanceof Fail) return e.getMessage();
-        if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException
-                || e instanceof java.net.SocketTimeoutException) return "连不上云端，请检查网络";
-        String m = e.getMessage();
-        return m == null || m.isEmpty() ? "云端合成失败，请重试" : m;
+        switch (kindOf(e)) {
+            case "timeout":
+                return "连接 Fish Audio 超时，请检查网络后重试。";
+            case "ssl":
+                return "和 Fish Audio 的安全连接失败，请检查网络（代理、公共 Wi-Fi 登录页）或手机时间。";
+            case "net":
+                return "连不上 Fish Audio，请检查手机网络。";
+            case "cancel":
+                return "已取消";
+            default:
+                String m = e.getMessage();
+                return m == null || m.isEmpty() ? "云端合成失败，请重试" : m;
+        }
+    }
+
+    /** 被用户取消（换 Key、退出页面、断开连接）的请求 */
+    static final class Cancelled extends IOException {
+        Cancelled() {
+            super("已取消");
+        }
+    }
+
+    /** 一次可以中途取消的网络请求：取消时直接断开连接，迟到的结果不会被使用 */
+    static final class Call {
+        private volatile HttpURLConnection h;
+        private volatile boolean aborted;
+
+        void attach(HttpURLConnection x) throws IOException {
+            h = x;
+            if (aborted) {
+                x.disconnect();
+                throw new Cancelled();
+            }
+        }
+
+        void abort() {
+            aborted = true;
+            HttpURLConnection x = h;
+            if (x != null) {
+                try {
+                    x.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        boolean aborted() {
+            return aborted;
+        }
     }
 
     private static HttpURLConnection open(String path, String key) throws IOException {
+        return open(path, key, 20000, 90000);
+    }
+
+    private static HttpURLConnection open(String path, String key, int connectMs, int readMs) throws IOException {
         HttpURLConnection h = (HttpURLConnection) new URL(API + path).openConnection();
-        h.setConnectTimeout(20000);
-        h.setReadTimeout(90000);
+        h.setConnectTimeout(connectMs);
+        h.setReadTimeout(readMs);
         h.setRequestProperty("Authorization", "Bearer " + key);
         return h;
     }
@@ -195,6 +285,15 @@ final class Tts {
 
     /** 调用 /v1/tts，返回 MP3 字节；繁忙时自动重试两次。 */
     static byte[] speak(String key, String model, Object voice, String text) throws IOException {
+        return request(null, key, model, voice, text, 20000, 90000, 2);
+    }
+
+    /** 连接测试、试听用：和正式朗读同一个接口、同一个免费模型，只试一次，超时更短，可以中途取消 */
+    static byte[] speakOnce(Call call, String key, String voice, String text) throws IOException {
+        return request(call, key, FREE, voice, text, 10000, 30000, 0);
+    }
+
+    private static byte[] request(Call call, String key, String model, Object voice, String text, int connectMs, int readMs, int retries) throws IOException {
         JSONObject body = new JSONObject();
         try {
             body.put("text", text);
@@ -208,8 +307,9 @@ final class Tts {
         }
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         for (int attempt = 0; ; attempt++) {
-            HttpURLConnection h = open("/v1/tts", key);
+            HttpURLConnection h = open("/v1/tts", key, connectMs, readMs);
             try {
+                if (call != null) call.attach(h);
                 h.setRequestMethod("POST");
                 h.setDoOutput(true);
                 h.setRequestProperty("Content-Type", "application/json");
@@ -224,14 +324,48 @@ final class Tts {
                     return audio;
                 }
                 byte[] err = readAll(h.getErrorStream());
-                if ((code == 429 || code >= 500) && attempt < 2) {
+                if ((code == 429 || code >= 500) && attempt < retries) {
                     sleep(1500L * (attempt + 1) * (attempt + 1));
                     continue;
                 }
-                throw new Fail(code, reason(code, detail(err), FREE.equals(model)));
+                String d = detail(err);
+                throw new Fail(code, reason(code, d, FREE.equals(model)), kind(code, d));
+            } catch (IOException e) {
+                if (call != null && call.aborted()) throw new Cancelled();
+                throw e;
             } finally {
                 h.disconnect();
             }
+        }
+    }
+
+    /** 连接测试用的公共音色：用要测试的 Key 在声音库里找一个使用最多的中文声音。返回 {id, 名字} */
+    static String[] testVoice(Call call, String key) throws IOException {
+        HttpURLConnection h = open("/model?page_size=10&sort_by=task_count&language=zh", key, 10000, 20000);
+        try {
+            if (call != null) call.attach(h);
+            int code = h.getResponseCode();
+            byte[] body = readAll(code < 400 ? h.getInputStream() : h.getErrorStream());
+            if (code != 200) {
+                String d = detail(body);
+                String k = kind(code, d);
+                // 查声音库时的 404/403 不是音色问题
+                if ("voice".equals(k)) k = code == 403 ? "perm" : "bad";
+                throw new Fail(code, reason(code, d, true), k);
+            }
+            JSONArray items = new JSONObject(new String(body, StandardCharsets.UTF_8)).optJSONArray("items");
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject m = items.optJSONObject(i), it = m == null ? null : item(m);
+                if (it != null) return new String[]{it.optString("id"), it.optString("title")};
+            }
+            throw new Fail(0, "声音库里暂时没找到可以用来测试的公共音色，请稍后再试");
+        } catch (JSONException e) {
+            throw new Fail(0, "声音库返回的内容看不懂");
+        } catch (IOException e) {
+            if (call != null && call.aborted()) throw new Cancelled();
+            throw e;
+        } finally {
+            h.disconnect();
         }
     }
 

@@ -10,7 +10,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -20,7 +19,6 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -362,118 +360,9 @@ public class MainActivity extends Activity implements PlayerService.Listener {
 
     // ---------- 云端声音设置（一律免费模型） ----------
 
+    /** 云端声音设置：集中在一个页面（连接、测试并保存、试听、换音色、更换 Key、断开、图书授权） */
     private void showSetup() {
-        if (Tts.key(this).isEmpty()) {
-            askKey();
-            return;
-        }
-        String[] items = {"更换 Key / 复刻平静男声", "清除本机语音缓存"};
-        new AlertDialog.Builder(this)
-                .setTitle("云端声音 · 免费模型")
-                .setItems(items, (d, which) -> {
-                    if (which == 0) askKey();
-                    else new Thread(() -> {
-                        Tts.clearCache(this);
-                        runOnUiThread(() -> toast("已清除本机语音缓存"));
-                    }).start();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void askKey() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad / 2, pad, 0);
-        TextView msg = new TextView(this);
-        msg.setText("1. 在 fish.audio 注册并登录\n2. 打开 API Keys 页面，新建一个 Key 并复制\n3. 粘贴到下面\n\n"
-                + "听页一律使用免费模型 s3-pro-free（Fish 官方标价 0 元，有合理使用限制，高峰期可能排队）。"
-                + "「复刻平静男声」会用内置样音在你的账号里复刻一个私有声音；"
-                + "「只保存 Key」则直接用声音库里的公共声音。朗读的文字会发送到 Fish Audio 合成。");
-        msg.setTextSize(14);
-        box.addView(msg);
-        EditText key = new EditText(this);
-        key.setHint(Tts.key(this).isEmpty() ? "粘贴 Fish Audio API Key" : "API Key（留空沿用已保存的）");
-        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        key.setSingleLine(true);
-        box.addView(key);
-        new AlertDialog.Builder(this)
-                .setTitle("设置云端声音")
-                .setView(box)
-                .setPositiveButton("复刻平静男声", (d, w) -> cloneWith(key.getText().toString().trim()))
-                .setNeutralButton("只保存 Key", (d, w) -> keyOnly(key.getText().toString().trim()))
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void keyOnly(String typed) {
-        String key = typed.isEmpty() ? Tts.key(this) : typed;
-        if (!key.matches("\\S{16,256}")) {
-            toast("请粘贴 Fish Audio 的 API Key");
-            return;
-        }
-        AlertDialog wait = new AlertDialog.Builder(this).setMessage("正在检查 Key，并从声音库挑选声音…").setCancelable(false).show();
-        new Thread(() -> {
-            String result;
-            try {
-                Tts.checkKey(key);
-                Tts.prefs(this).edit().putString("key", key).apply();
-                int n = Tts.seed(this);
-                result = "已保存 Key" + (n > 0 ? "，并从声音库加了 " + n + " 种声音" : "") + "。在首页选择朗读声音（全部免费）。";
-            } catch (IOException e) {
-                result = Tts.message(e);
-            }
-            final String text = result;
-            runOnUiThread(() -> {
-                wait.dismiss();
-                new AlertDialog.Builder(this).setMessage(text).setPositiveButton("好", null).show();
-                refreshPage();
-            });
-        }).start();
-    }
-
-    private void cloneWith(String typed) {
-        String key = typed.isEmpty() ? Tts.key(this) : typed;
-        if (!key.matches("\\S{16,256}")) {
-            toast("请粘贴 Fish Audio 的 API Key");
-            return;
-        }
-        AlertDialog wait = new AlertDialog.Builder(this)
-                .setTitle("正在复刻声音")
-                .setMessage("上传样音并试合成一句，大约需要半分钟…")
-                .setCancelable(false)
-                .show();
-        new Thread(() -> {
-            String result;
-            try {
-                byte[] wav;
-                try (InputStream in = getAssets().open("calm.wav")) {
-                    wav = readAll(in);
-                }
-                String voice = Tts.cloneVoice(key, wav, "听页 · 平静男声");
-                Tts.prefs(this).edit().putString("key", key).putString("voice", voice).putString("model", Tts.FREE).putString("cur", "calm").apply();
-                try {
-                    Tts.speak(key, Tts.FREE, voice, "你好，我是听页的朗读声音。");
-                    result = "平静男声已就绪（免费模型）";
-                } catch (IOException e) {
-                    result = "声音已复刻，但试合成失败：" + Tts.message(e);
-                }
-                try {
-                    int n = Tts.seed(this);
-                    if (n > 0) result += "。另外从声音库加了 " + n + " 种声音，可以在首页切换。";
-                } catch (IOException ignored) {
-                }
-            } catch (IOException e) {
-                result = Tts.message(e);
-            }
-            final String text = result;
-            runOnUiThread(() -> {
-                wait.dismiss();
-                new AlertDialog.Builder(this).setMessage(text).setPositiveButton("好", null).show();
-                refreshPage();
-            });
-        }).start();
+        startActivity(new Intent(this, CloudActivity.class));
     }
 
     /** 声音库的结果送回首页 */
@@ -717,14 +606,19 @@ public class MainActivity extends Activity implements PlayerService.Listener {
         public void play(String t, String items, int start) {
             if (!ok(t)) return;
             if (!Tts.ready(MainActivity.this)) {
-                runOnUiThread(() -> {
-                    if (Tts.key(MainActivity.this).isEmpty()) showSetup();
-                    else {
-                        toast("先在首页选一个朗读声音");
-                        web.loadUrl(HOME);
-                    }
-                });
-                return;
+                if (Tts.key(MainActivity.this).isEmpty() && !SysVoice.pick(MainActivity.this, "").isEmpty()) {
+                    // 没连接云端（或已断开）：用本机中文声音读
+                    runOnUiThread(() -> toast("没有连接云端声音，用本机中文声音朗读"));
+                } else {
+                    runOnUiThread(() -> {
+                        if (Tts.key(MainActivity.this).isEmpty()) showSetup();
+                        else {
+                            toast("先在首页选一个朗读声音");
+                            web.loadUrl(HOME);
+                        }
+                    });
+                    return;
+                }
             }
             PlayerService.run(MainActivity.this, p -> p.setQueue(items, start));
         }

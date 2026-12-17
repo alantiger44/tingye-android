@@ -21,6 +21,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -44,6 +50,14 @@ public class TingyeTtsService extends TextToSpeechService {
     /** 同一个 App 最近判断出的语种：App → [语种, 时间] */
     private final Map<String, Object[]> session = new HashMap<>();
     private long lastNotice;
+    /** 一段云端合成最多等多久；超过就这次请求改用本机声音 */
+    static int FISH_CAP_MS = 25_000;
+    private static final ExecutorService FISH = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "tingye-fish");
+        t.setDaemon(true);
+        return t;
+    });
+    private long lastLocalToast;
     /** 短期翻译缓存（只在内存里，30 分钟过期，最多 300 条） */
     private final Map<String, Object[]> cache = new LinkedHashMap<String, Object[]>(64, 0.75f, true) {
         @Override
@@ -318,11 +332,16 @@ public class TingyeTtsService extends TextToSpeechService {
         }
     }
 
-    /** 一段已经提交的合成：本机引擎的排队任务，或者 Fish 已经合成好的声音 */
+    /** 一段已经提交的合成：本机引擎的排队任务，或者正在进行的 Fish 云端合成 */
     private static final class Pending {
+        Piece piece;
         SysVoice.Job job;
         SysVoice voice;
         Wav.Pcm pcm;
+        Future<Wav.Pcm> fish;
+        long fishAt;
+        /** 这次请求里云端还没成功过：等前一段云端合成成功再提交，失败时不会多发请求 */
+        boolean deferred;
     }
 
     /** 一次请求用到的声音：中文声音（本机或 Fish）和原文声音 */
@@ -341,34 +360,69 @@ public class TingyeTtsService extends TextToSpeechService {
             this.fish = fish;
         }
 
+        /** 这次请求里云端成功过一段：之后的段可以提前提交 */
+        boolean fishOk;
+        boolean fishTried;
+        final int epoch = Global.cloudEpoch;
+
         Pending start(Piece pc) throws IOException {
             Pending p = new Pending();
+            p.piece = pc;
             if (fish && Locale.SIMPLIFIED_CHINESE.equals(pc.loc)) {
-                long t = SystemClock.elapsedRealtime();
-                try {
-                    p.pcm = fishPcm(pc.text);
-                    out.r.synth += SystemClock.elapsedRealtime() - t;
-                    out.r.backend = "Fish 云端（免费模型）";
-                    out.r.chunks++;
-                    return p;
-                } catch (IOException e) {
-                    // 断网、额度用完等：这次请求改用本机声音，不中断朗读
-                    fish = false;
-                    out.r.note = "Fish 失败（" + Tts.message(e) + "），改用本机声音";
-                }
+                if (fishOk || !fishTried) submitFish(p);
+                else p.deferred = true;
+                fishTried = true;
+                out.r.chunks++;
+                open.add(p);
+                return p;
             }
-            p.voice = backend(enginePref);
-            p.job = p.voice.start(pc.text, pc.loc, rate, pitch, getCacheDir());
-            out.r.backend = "本机：" + p.voice.pkg;
-            out.r.chunks++;
-            open.add(p);
+            local(p, true);
             return p;
+        }
+
+        private void submitFish(Pending p) {
+            p.fishAt = SystemClock.elapsedRealtime();
+            final String text = p.piece.text;
+            p.fish = FISH.submit(() -> fishPcm(text));
+        }
+
+        private void local(Pending p, boolean count) throws IOException {
+            p.voice = backend(enginePref);
+            p.job = p.voice.start(p.piece.text, p.piece.loc, rate, pitch, getCacheDir());
+            out.r.backend = "本机：" + p.voice.pkg;
+            if (count) out.r.chunks++;
+            p.fish = null;
+            p.deferred = false;
+            open.add(p);
+        }
+
+        /** 云端失败：这次请求从这里起改用本机声音（只切换一次，不会再切回云端，也不会重播已经读过的段） */
+        private void toLocal(String why) {
+            if (!fish) return;
+            fish = false;
+            out.r.note = "Fish 失败（" + why + "），已切换到本机中文声音";
+            localToast();
         }
 
         Wav.Pcm await(Pending p) throws IOException {
             if (p.pcm != null) return p.pcm;
             long t = SystemClock.elapsedRealtime();
             try {
+                if (p.deferred) {
+                    p.deferred = false;
+                    if (fish && Global.cloudEpoch == epoch) submitFish(p);
+                    else {
+                        open.remove(p);
+                        local(p, false);
+                    }
+                }
+                if (p.fish != null) {
+                    Wav.Pcm got = awaitFish(p);
+                    if (got != null || out.stopped()) return got;
+                    // 云端没成：这一段改用本机读（停止后不会走到这里）
+                    open.remove(p);
+                    local(p, false);
+                }
                 return p.voice.await(p.job, out::stopped);
             } finally {
                 out.r.synth += SystemClock.elapsedRealtime() - t;
@@ -376,10 +430,51 @@ public class TingyeTtsService extends TextToSpeechService {
             }
         }
 
+        /** 等云端结果。返回 null：已停止，或者云端失败（这时 fish 已经关掉） */
+        private Wav.Pcm awaitFish(Pending p) {
+            Future<Wav.Pcm> f = p.fish;
+            while (true) {
+                if (out.stopped()) {
+                    f.cancel(true);   // 停止、翻页、切章：迟到的云端结果直接丢掉
+                    return null;
+                }
+                if (!fish || Global.cloudEpoch != epoch) {
+                    f.cancel(true);
+                    toLocal(Global.cloudEpoch != epoch ? "云端连接已断开或更换" : "前一段云端失败");
+                    return null;
+                }
+                try {
+                    Wav.Pcm pcm = f.get(100, TimeUnit.MILLISECONDS);
+                    fishOk = true;
+                    out.r.backend = "Fish 云端（免费模型 " + Tts.FREE + "）";
+                    return pcm;
+                } catch (TimeoutException e) {
+                    if (SystemClock.elapsedRealtime() - p.fishAt > FISH_CAP_MS) {
+                        f.cancel(true);
+                        toLocal("超过 " + FISH_CAP_MS / 1000 + " 秒没有返回");
+                        return null;
+                    }
+                } catch (ExecutionException e) {
+                    toLocal(Tts.message(e.getCause() == null ? e : e.getCause()));
+                    return null;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    f.cancel(true);
+                    return null;
+                } catch (java.util.concurrent.CancellationException e) {
+                    toLocal("云端请求被取消");
+                    return null;
+                }
+            }
+        }
+
         /** 放弃还没用上的合成（停止、出错时），删掉临时文件 */
         void dropAll() {
             synchronized (open) {
-                for (Pending p : open) if (p.job != null) p.job.drop();
+                for (Pending p : open) {
+                    if (p.job != null) p.job.drop();
+                    if (p.fish != null) p.fish.cancel(true);
+                }
                 open.clear();
             }
         }
@@ -397,8 +492,25 @@ public class TingyeTtsService extends TextToSpeechService {
         return v;
     }
 
+    /** 云端失败改用本机时提示一下（2 分钟最多一次） */
+    private void localToast() {
+        long now = SystemClock.elapsedRealtime();
+        if (lastLocalToast != 0 && now - lastLocalToast < 120_000) return;
+        lastLocalToast = now;
+        try {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                try {
+                    android.widget.Toast.makeText(getApplicationContext(), "已切换到本机中文声音", android.widget.Toast.LENGTH_SHORT).show();
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     private Wav.Pcm fishPcm(String text) throws IOException {
         byte[] mp3 = Tts.speak(Tts.key(this), Tts.model(this), Tts.ref(this, Tts.cur(this)), text);
+        if (mp3.length > 12 && mp3[0] == 'R' && mp3[1] == 'I' && mp3[2] == 'F' && mp3[3] == 'F') return Wav.parse(mp3);
         File tmp = File.createTempFile("fish", ".mp3", getCacheDir());
         try {
             try (FileOutputStream o = new FileOutputStream(tmp)) {

@@ -47,6 +47,11 @@ public class PlayerService extends Service {
     }
 
     static volatile PlayerService inst;
+    /** 听页内朗读最近一次实际用的声音（给云端声音页和诊断看） */
+    static volatile String lastEngine = "";
+    /** 这一轮朗读里云端失败过：之后都用本机声音（只切换一次，不来回切） */
+    private volatile boolean fellBack;
+    private SysVoice local;
     static volatile Listener listener;
     private static final List<Consumer<PlayerService>> pending = new ArrayList<>();
 
@@ -187,6 +192,9 @@ public class PlayerService extends Service {
         gen++;
         releaseTrack();
         synth.shutdownNow();
+        SysVoice lv = local;
+        local = null;
+        if (lv != null) lv.close();
         try {
             unregisterReceiver(noisy);
         } catch (RuntimeException ignored) {
@@ -206,6 +214,7 @@ public class PlayerService extends Service {
             queue.clear();
             queue.addAll(items);
         }
+        fellBack = false;
         playing = true;
         startFrom(Math.max(0, Math.min(items.size() - 1, start)));
         afterPlayChange();
@@ -600,18 +609,31 @@ public class PlayerService extends Service {
                     String p = it.parts;
                     // 离线录音：设置完全一样才用；对不上就联网用新设置读
                     File f = Tts.offline(this, it.url, it.text, p, it.narr, it.dlg);
-                    if (f == null) {
+                    Audio.Pcm pcm = null;
+                    if (f == null && (!Tts.ready(this) || fellBack)) {
+                        // 没连接云端（或这一轮已经改用本机）：用本机中文声音
+                        pcm = localPcm(it, v0);
+                        if (pcm == null) return;
+                    } else if (f == null) {
                         try {
                             f = p != null ? Tts.synthParts(this, p, it.narr, it.dlg, Tts.cur(this), Tts.dlg(this)) : Tts.synth(this, it.text);
+                            lastEngine = "Fish 云端（" + Tts.FREE + "）";
                         } catch (java.io.IOException e) {
                             // 没网：用这本书以前下载的这段录音顶上（声音、读音可能是旧的）
                             File old = Tts.offlineOld(this, it.url, it.text);
-                            if (old == null) throw e;
-                            f = old;
-                            noteOnce("没网，先放这本书之前下载的录音（声音可能是旧的）");
+                            if (old != null) {
+                                f = old;
+                                noteOnce("没网，先放这本书之前下载的录音（声音可能是旧的）");
+                            } else if (!SysVoice.pick(this, "").isEmpty() && v0 == it.ver) {
+                                // 云端失败：这一轮改用本机中文声音（只切换一次）
+                                fellBack = true;
+                                main.post(() -> android.widget.Toast.makeText(this, "已切换到本机中文声音", android.widget.Toast.LENGTH_SHORT).show());
+                                pcm = localPcm(it, v0);
+                                if (pcm == null) return;
+                            } else throw e;
                         }
                     }
-                    Audio.Pcm pcm = Audio.decode(f);
+                    if (pcm == null) pcm = Audio.decode(f);
                     if (v0 == it.ver && g0 == Tts.ver) it.pcm = pcm;   // 合成期间换了声音：这段作废，重新合成
                 } catch (Exception e) {
                     it.error = Tts.message(e);
@@ -624,6 +646,22 @@ public class PlayerService extends Service {
     }
 
     private boolean noted;
+
+    /** 用本机中文声音合成一段（不经过听页自己的引擎）。被跳过或换段时返回 null。 */
+    private Audio.Pcm localPcm(Item it, int v0) throws java.io.IOException {
+        String pkg = SysVoice.pick(this, "");
+        if (pkg.isEmpty()) throw new java.io.IOException("没有连接云端声音，手机里也没有可用的中文朗读声音");
+        SysVoice lv = local;
+        if (lv == null || !lv.pkg.equals(pkg)) {
+            if (lv != null) lv.close();
+            lv = new SysVoice(this, pkg);
+            local = lv;
+        }
+        Wav.Pcm w = lv.synth(it.text, java.util.Locale.SIMPLIFIED_CHINESE, 1f, 1f, () -> v0 != it.ver || indexOf(it) < 0, getCacheDir());
+        if (w == null) return null;
+        lastEngine = "本机：" + pkg;
+        return new Audio.Pcm(w.data, w.rate);
+    }
 
     private void noteOnce(String msg) {
         if (noted) return;

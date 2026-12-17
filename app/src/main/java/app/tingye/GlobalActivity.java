@@ -722,11 +722,13 @@ public class GlobalActivity extends Activity {
         JSONObject p = s.getJSONObject("p");
         b.append("设置：").append(p.toString()).append('\n');
         JSONObject fish = s.getJSONObject("fish");
-        b.append("Fish：Key ").append(fish.optBoolean("hasKey") ? "已设置" : "未设置").append("；允许的 App：");
+        b.append("Fish：Key ").append(fish.optBoolean("hasKey") ? "已设置" : "未设置").append("（").append(Keys.how(this)).append("）；允许的 App：");
         JSONArray apps = fish.getJSONArray("apps");
         for (int i = 0; i < apps.length(); i++)
             if (apps.getJSONObject(i).optBoolean("on")) b.append(apps.getJSONObject(i).optString("pkg")).append(' ');
         b.append('\n');
+        b.append("听页内朗读最近用的声音：").append(PlayerService.lastEngine.isEmpty() ? (Cloud.lastEngine.isEmpty() ? "还没有记录" : Cloud.lastEngine + "（试听）") : PlayerService.lastEngine).append('\n');
+        b.append("云端连接测试：").append(Cloud.status().optString("state")).append(' ').append(Cloud.status().optString("kind")).append('\n');
         JSONObject dg = s.getJSONObject("diag");
         JSONObject sx = s.getJSONObject("stats");
         b.append("听页内部版本：").append(d.optString("app")).append("（").append(d.optLong("code")).append("，").append(d.optString("stage")).append("）\n");
@@ -803,6 +805,11 @@ public class GlobalActivity extends Activity {
         @JavascriptInterface
         public boolean set(String k, String v) {
             return ok() && Global.set(GlobalActivity.this, k, v);
+        }
+
+        @JavascriptInterface
+        public void openCloud() {
+            if (ok()) runOnUiThread(() -> startActivity(new Intent(GlobalActivity.this, CloudActivity.class)));
         }
 
         @JavascriptInterface

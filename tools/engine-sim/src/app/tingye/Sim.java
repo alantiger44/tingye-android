@@ -262,6 +262,65 @@ public class Sim {
     say("中文三", "zho", SELF_UID, mark(), 100);
     ok(Global.prefs(svc).getInt("failStreak", 0) == 1 && Global.prefs(svc).getInt("okStreak", 0) == 0, "fail streak");
 
+    System.out.println("28 Fish 已授权且正常：用云端声音，后端记录为 Fish");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.mode = "ok"; Tts.delayMs = 0; Tts.speaks = 0;
+    c = say("第一句。第二句。第三句。", "zho", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0 && last().getString("backend").startsWith("Fish 云端") && TextToSpeech.CALLS.isEmpty(), "fish ok " + last());
+
+    System.out.println("29 云端很慢时停止：马上结束，迟到的云端声音不播，也不改用本机");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.mode = "ok"; Tts.delayMs = 4000; Tts.speaks = 0;
+    final CB[] slow = new CB[1];
+    long ts = System.currentTimeMillis();
+    Thread t3 = new Thread(() -> slow[0] = say("这是一段要用云端读的中文。", "zho", BOOKS_UID)); t3.start(); Thread.sleep(300); svc.onStop(); t3.join(5000);
+    long stopMs = System.currentTimeMillis() - ts;
+    ok(slow[0] != null && stopMs < 1500 && slow[0].bytes == 0 && TextToSpeech.CALLS.isEmpty() && "已停止".equals(last().getString("result")), "stop fast " + stopMs + " ms " + (slow[0] == null ? "" : slow[0].ev) + " " + last());
+    Tts.delayMs = 0;
+    c = say("停止后的下一段。", "zho", BOOKS_UID);
+    ok(clean(c) && c.bytes > 0, "next after stop " + c.ev);
+
+    System.out.println("30 云端超时：这一段改用本机中文声音（只切换一次），并提示");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.mode = "ok"; Tts.delayMs = 3000; Tts.speaks = 0; TingyeTtsService.FISH_CAP_MS = 800; android.widget.Toast.SHOWN.clear();
+    long tt = System.currentTimeMillis();
+    c = say("第一句。第二句。第三句。", "zho", BOOKS_UID);
+    long took2 = System.currentTimeMillis() - tt;
+    ok(clean(c) && c.bytes > 0 && took2 < 2500, "timeout fallback in " + took2 + " ms " + c.ev);
+    ok(last().getString("note").contains("已切换到本机中文声音") && last().getString("backend").startsWith("本机") && Tts.speaks == 1, "note " + last() + " speaks " + Tts.speaks);
+    ok(android.widget.Toast.SHOWN.contains("已切换到本机中文声音"), "toast " + android.widget.Toast.SHOWN);
+    TingyeTtsService.FISH_CAP_MS = 25000; Tts.delayMs = 0;
+
+    System.out.println("31 中途云端失败：后面改用本机，读过的段不重播，同一段不会云端和本机都出声");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.mode = "failSecond"; Tts.speaks = 0; Tts.TEXTS.clear();
+    StringBuilder longZh = new StringBuilder(); for (int i = 1; i <= 12; i++) longZh.append("这是第").append(i).append("句比较长的中文内容，用来分成好几段。");
+    c = say(longZh.toString(), "zho", BOOKS_UID);
+    String firstFish = Tts.TEXTS.isEmpty() ? "" : Tts.TEXTS.get(0);
+    boolean replay = TextToSpeech.CALLS.stream().anyMatch(x -> x.contains(firstFish));
+    ok(clean(c) && c.bytes > 0 && !firstFish.isEmpty() && !replay && Tts.speaks <= 3, "mid fail: speaks " + Tts.speaks + " local " + TextToSpeech.CALLS.size() + " replay " + replay);
+    ok(last().getString("note").contains("已切换到本机中文声音"), "note " + last());
+
+    System.out.println("32 朗读中断开云端连接：正在等的云端结果作废，马上改用本机");
+    fresh(true, false, "ja", "zh");
+    Global.set(svc, "fish", "1"); Global.setFishApp(svc, Global.PLAY_BOOKS, true);
+    svc.getSharedPreferences("tingye", 0).edit().putString("key", "test").apply();
+    Tts.mode = "ok"; Tts.delayMs = 5000; Tts.speaks = 0;
+    final CB[] dc = new CB[1];
+    long td = System.currentTimeMillis();
+    Thread t4 = new Thread(() -> dc[0] = say("断开连接时正在读的这一段。", "zho", BOOKS_UID)); t4.start(); Thread.sleep(300); Global.cloudEpoch++; t4.join(6000);
+    long dms = System.currentTimeMillis() - td;
+    ok(dc[0] != null && clean(dc[0]) && dc[0].bytes > 0 && dms < 2500 && last().getString("note").contains("断开"), "disconnect " + dms + " ms " + last());
+    Tts.mode = "fail"; Tts.delayMs = 0;
+
     System.out.println("pass=" + pass + " fail=" + fail);
     System.exit(fail > 0 ? 1 : 0);
   }
