@@ -9,7 +9,7 @@ A=../../app/src/main/java/app/tingye
 rm -rf out && mkdir out
 javac -nowarn -encoding UTF-8 -d out -sourcepath fake:.json-java/src/main/java \
   src/app/tingye/UT.java src/app/tingye/Sim.java src/app/tingye/Tts.java \
-  $A/TingyeTtsService.java $A/Dl.java $A/Keys.java $A/Crash.java $A/Global.java $A/Mt.java $A/SysVoice.java $A/Txt.java $A/Wav.java $A/Audio.java
+  $A/TingyeTtsService.java $A/Dl.java $A/NetErr.java $A/Keys.java $A/Crash.java $A/Global.java $A/Mt.java $A/SysVoice.java $A/Txt.java $A/Wav.java $A/Audio.java
 java -Dstdout.encoding=UTF-8 -cp out app.tingye.UT
 java -Dstdout.encoding=UTF-8 -cp out app.tingye.Sim
 # 云端声音连接流程（测试并保存、取消、换 Key 失败保留原配置、断开、加密保存）：用真实的 Tts / Keys / Cloud

@@ -195,6 +195,7 @@ final class Tts {
         if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException
                 || e instanceof java.net.NoRouteToHostException) return "net";
         if (e instanceof Cancelled) return "cancel";
+        if (transientNet(e)) return "abort";
         return "other";
     }
 
@@ -207,6 +208,8 @@ final class Tts {
                 return "和 Fish Audio 的安全连接失败，请检查网络（代理、公共 Wi-Fi 登录页）或手机时间。";
             case "net":
                 return "连不上 Fish Audio，请检查手机网络。";
+            case "abort":
+                return "和 Fish Audio 的连接被系统中断（可能切换了网络或 VPN，或省电模式限制了后台联网）";
             case "cancel":
                 return "已取消";
             default:
@@ -332,11 +335,24 @@ final class Tts {
                 throw new Fail(code, reason(code, d, FREE.equals(model)), kind(code, d));
             } catch (IOException e) {
                 if (call != null && call.aborted()) throw new Cancelled();
+                // 网络连接半路被系统断开（换网络、VPN 重连、复用了已经失效的旧连接）：换一条新连接马上再试
+                if (transientNet(e) && attempt < retries) {
+                    retried++;
+                    sleep(300L * (attempt + 1));
+                    continue;
+                }
                 throw e;
             } finally {
                 h.disconnect();
             }
         }
+    }
+
+    /** 因为连接半路断开而重试的次数（诊断用） */
+    static volatile int retried;
+
+    static boolean transientNet(Throwable e) {
+        return NetErr.transientNet(e);
     }
 
     /** 连接测试用的公共音色：用要测试的 Key 在声音库里找一个使用最多的中文声音。返回 {id, 名字} */

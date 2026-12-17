@@ -350,6 +350,13 @@ public class CloudSim {
         Keys.reload();
         ok(Keys.DEEPL.read(c).isEmpty() && Global.dlApps(c).isEmpty() && K1.equals(Tts.key(c)) && !prefsDump().contains("deepl_enc"), "dl off " + prefsDump());
 
+        System.out.println("N1 连接半路被系统断开：算作可以马上重试的网络错误，提示说明原因");
+        java.net.SocketException ab = new java.net.SocketException("Software caused connection abort");
+        ok(NetErr.transientNet(ab) && NetErr.transientNet(new java.net.SocketException("Connection reset"))
+                && !NetErr.transientNet(new java.net.SocketTimeoutException("timeout")) && !NetErr.transientNet(new java.net.UnknownHostException("api.fish.audio"))
+                && !NetErr.transientNet(new Tts.Fail(401, "Key 无效或已撤销，请在 Fish Audio 官网检查。", "key")) && !NetErr.transientNet(new Tts.Cancelled()), "classify");
+        ok(Tts.message(ab).contains("被系统中断") && "abort".equals(Tts.kindOf(ab)) && Dl.message(ab).contains("被系统中断"), "message " + Tts.message(ab));
+
         System.out.println("pass=" + pass + " fail=" + fail);
         System.exit(fail > 0 ? 1 : 0);
     }

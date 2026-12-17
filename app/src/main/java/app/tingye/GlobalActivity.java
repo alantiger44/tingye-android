@@ -262,7 +262,7 @@ public class GlobalActivity extends Activity {
         return new JSONObject()
                 .put("maker", Build.MANUFACTURER).put("model", Build.MODEL)
                 .put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
-                .put("app", Global.version(this, getPackageName())).put("code", code).put("stage", "V6 Alpha 5")
+                .put("app", Global.version(this, getPackageName())).put("code", code).put("stage", "V6 Alpha 6")
                 .put("books", Global.version(this, Global.PLAY_BOOKS));
     }
 
@@ -823,7 +823,7 @@ public class GlobalActivity extends Activity {
         b.append("最近收到请求：").append(sx.optLong("lastReqAt") > 0 ? f.format(new Date(sx.optLong("lastReqAt"))) : "还没有")
                 .append("；连续成功 ").append(sx.optInt("okStreak")).append(" 次，连续失败 ").append(sx.optInt("failStreak")).append(" 次\n");
         b.append("平均翻译 ").append(sx.optLong("avgMt")).append(" 毫秒，平均合成 ").append(sx.optLong("avgSynth")).append(" 毫秒；最近返回音频 ")
-                .append(sx.optLong("lastAudioMs")).append(" 毫秒；音频返回超时 ").append(sx.optInt("timeouts")).append(" 次\n");
+                .append(sx.optLong("lastAudioMs")).append(" 毫秒；音频返回超时 ").append(sx.optInt("timeouts")).append(" 次；云端连接被中断后自动重试 ").append(Tts.retried).append(" 次\n");
         b.append("最近取消原因：").append(sx.optString("lastCancel").isEmpty() ? "无" : sx.optString("lastCancel")).append('\n');
         JSONObject su = s.getJSONObject("setup");
         if (su.optBoolean("done")) {

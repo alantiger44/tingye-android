@@ -140,6 +140,7 @@ final class Dl {
             case "net":
                 return "连不上 DeepL，请检查手机网络。";
             default:
+                if (NetErr.transientNet(e)) return "和 DeepL 的连接被系统中断（可能切换了网络或 VPN，或省电模式限制了后台联网）";
                 String m = e.getMessage();
                 return m == null || m.isEmpty() ? "DeepL 翻译失败" : m;
         }
@@ -424,7 +425,8 @@ final class Dl {
         @Override
         public String translate(Call call, String key, String src, String text, boolean xml, int readMs) throws IOException {
             String target = "ZH-HANS";
-            for (int attempt = 0; attempt < 2; attempt++) {
+            boolean retriedNet = false;
+            for (int attempt = 0; attempt < 3; attempt++) {
                 JSONObject body = new JSONObject();
                 try {
                     body.put("text", new JSONArray().put(text));
@@ -464,6 +466,17 @@ final class Dl {
                     throw new Fail(200, "bad", "DeepL 返回的内容看不懂");
                 } catch (IOException e) {
                     if (call != null && call.aborted()) throw new Fail(0, "cancel", "已取消");
+                    // 连接半路被系统断开：换一条新连接再试一次
+                    if (!retriedNet && !(e instanceof Fail) && NetErr.transientNet(e)) {
+                        retriedNet = true;
+                        try {
+                            Thread.sleep(300);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw e;
+                        }
+                        continue;
+                    }
                     throw e;
                 } finally {
                     h.disconnect();

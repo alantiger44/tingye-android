@@ -55,7 +55,7 @@
 <main>
   <div class="brand">
     <img src="logo.png" width="40" height="40" alt="" aria-hidden="true">
-    <h1>全局翻译朗读<small id="ver">V6 Alpha 5</small></h1>
+    <h1>全局翻译朗读<small id="ver">V6 Alpha 6</small></h1>
   </div>
 
   <div class="card" id="guide" hidden>
@@ -264,7 +264,7 @@
   function render() {
     const p = S.p || {}, su = S.setup || {}, dv = S.device || {};
     $('guide').hidden = !!p.guide;
-    setTxt($('ver'), esc((dv.stage || 'V6 Alpha 5') + (dv.app ? ' · ' + dv.app : '')));
+    setTxt($('ver'), esc((dv.stage || 'V6 Alpha 6') + (dv.app ? ' · ' + dv.app : '')));
     // ① 快速开始
     $('setup').disabled = !!su.running;
     $('setup').textContent = su.running ? '正在配置…' : su.done ? '重新检查一遍' : '一键配置翻译朗读';
